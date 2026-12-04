@@ -20,6 +20,8 @@ O sistema foi projetado para ser Mobile First (focado no uso pelo celular) e fun
 
 📎 Comprovantes: Anexe comprovantes Pix ou bancários em imagem/PDF, revise os dados lidos localmente e salve o arquivo em armazenamento privado do Supabase.
 
+🏗️ Obras: Separe orçamentos, caixa, comprovantes e equipe por obra; arquive e reative obras sem apagar o histórico.
+
 👷 Gestão de Equipe: Controle de diárias trabalhadas e gerenciamento de vales/adiantamentos para cálculo automático de pagamentos.
 
 🛠 Tecnologias Utilizadas
@@ -48,3 +50,5 @@ O app continua funcionando localmente quando o Supabase não está configurado. 
 4. Para desenvolvimento local, execute `python -m http.server 8000` na pasta do projeto e abra `http://localhost:8000`. Inclua `http://localhost:8000/**` na lista de URLs de redirecionamento do Supabase. Em produção, publique em HTTPS e autorize também a URL publicada; o fluxo OAuth não funciona corretamente abrindo `index.html` diretamente como arquivo.
 
 Após o login, os serviços, orçamentos, fluxo de caixa, equipe, logo, preferências e rascunho são sincronizados por conta. O estado local existente é usado como ponto inicial quando a conta ainda não tem dados salvos. A leitura dos comprovantes é feita no navegador; confira e corrija os campos reconhecidos antes de salvar. O arquivo só é enviado ao bucket privado do Supabase quando o lançamento é confirmado.
+
+O catálogo de serviços e as preferências da empresa são compartilhados entre as obras. Os registros antigos são migrados automaticamente para uma obra chamada **Obra atual**; não é necessário alterar a tabela do Supabase para usar o gerenciamento por obra.

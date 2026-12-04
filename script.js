@@ -9,6 +9,8 @@ const escapeHTML = (value) => String(value || '').replace(/[&<>"']/g, character 
 })[character]);
 
 const STORAGE_KEYS = {
+    works: 'obras_works',
+    activeWorkId: 'obras_activeWorkId',
     services: 'obras_services',
     budgets: 'obras_budgets',
     financials: 'obras_financials',
@@ -44,7 +46,79 @@ const defaultMessageSettings = {
     sendMode: 'image'
 };
 
-let state = {
+const normalizeWork = (work) => {
+    const source = work && typeof work === 'object' ? work : {};
+    const name = typeof source.name === 'string' && source.name.trim() ? source.name.trim() : 'Obra sem nome';
+    const client = typeof source.client === 'string' ? source.client : '';
+    const draft = source.currentDraft && typeof source.currentDraft === 'object' ? source.currentDraft : {};
+
+    return {
+        id: source.id ? String(source.id) : getID(),
+        name,
+        client,
+        archived: Boolean(source.archived),
+        savedBudgets: Array.isArray(source.savedBudgets) ? source.savedBudgets : [],
+        financials: Array.isArray(source.financials) ? source.financials : [],
+        workers: Array.isArray(source.workers) ? source.workers : [],
+        workLogs: Array.isArray(source.workLogs) ? source.workLogs : [],
+        vales: Array.isArray(source.vales) ? source.vales : [],
+        currentDraft: {
+            client: typeof draft.client === 'string' ? draft.client : client,
+            project: typeof draft.project === 'string' ? draft.project : name,
+            items: Array.isArray(draft.items) ? draft.items : []
+        }
+    };
+};
+
+const createAppState = (data = {}) => {
+    const works = Array.isArray(data.works)
+        ? data.works.filter(work => work && typeof work === 'object').map(normalizeWork)
+        : [];
+    if(works.length === 0) {
+        works.push(normalizeWork({
+            id: 'obra-atual',
+            name: 'Obra atual',
+            savedBudgets: data.savedBudgets,
+            financials: data.financials,
+            workers: data.workers,
+            workLogs: data.workLogs,
+            vales: data.vales,
+            currentDraft: data.currentDraft
+        }));
+    }
+    if(!works.some(work => !work.archived)) works[0].archived = false;
+
+    const requestedWorkId = data.activeWorkId ? String(data.activeWorkId) : '';
+    const activeWorkId = works.some(work => work.id === requestedWorkId && !work.archived)
+        ? requestedWorkId
+        : (works.find(work => !work.archived) || works[0]).id;
+    let appState;
+    const activeWork = () => appState.works.find(work => work.id === appState.activeWorkId) || appState.works[0];
+
+    appState = {
+        services: Array.isArray(data.services) ? data.services : [...initialServices],
+        companyLogo: typeof data.companyLogo === 'string' ? data.companyLogo : '',
+        messageSettings: {
+            ...defaultMessageSettings,
+            ...(data.messageSettings && typeof data.messageSettings === 'object' ? data.messageSettings : {})
+        },
+        works,
+        activeWorkId,
+        get savedBudgets() { return activeWork().savedBudgets; },
+        set savedBudgets(value) { activeWork().savedBudgets = value; },
+        get financials() { return activeWork().financials; },
+        set financials(value) { activeWork().financials = value; },
+        get workers() { return activeWork().workers; },
+        set workers(value) { activeWork().workers = value; },
+        get workLogs() { return activeWork().workLogs; },
+        set workLogs(value) { activeWork().workLogs = value; },
+        get vales() { return activeWork().vales; },
+        set vales(value) { activeWork().vales = value; }
+    };
+    return appState;
+};
+
+let state = createAppState({
     services: loadJSON(STORAGE_KEYS.services, [...initialServices]),
     savedBudgets: loadJSON(STORAGE_KEYS.budgets, []),
     financials: loadJSON(STORAGE_KEYS.financials, []),
@@ -52,14 +126,14 @@ let state = {
     workLogs: loadJSON(STORAGE_KEYS.workLogs, []),
     vales: loadJSON(STORAGE_KEYS.vales, []),
     companyLogo: localStorage.getItem(STORAGE_KEYS.companyLogo) || '',
-    messageSettings: {
-        ...defaultMessageSettings,
-        ...loadJSON(STORAGE_KEYS.messageSettings, {})
-    }
-};
+    messageSettings: loadJSON(STORAGE_KEYS.messageSettings, {}),
+    works: loadJSON(STORAGE_KEYS.works, null),
+    activeWorkId: localStorage.getItem(STORAGE_KEYS.activeWorkId),
+    currentDraft: loadJSON(STORAGE_KEYS.currentDraft, { client: '', project: '', items: [] })
+});
 
-const budgetDraft = loadJSON(STORAGE_KEYS.currentDraft, { client: '', project: '', items: [] });
-let currentBudgetItems = Array.isArray(budgetDraft.items) ? budgetDraft.items : [];
+const getActiveWork = () => state.works.find(work => work.id === state.activeWorkId) || state.works[0];
+let currentBudgetItems = [...getActiveWork().currentDraft.items];
 const supabaseConfig = window.SUPABASE_CONFIG || {};
 const hasSupabaseConfig = Boolean(supabaseConfig.url && supabaseConfig.anonKey);
 const hasAnySupabaseConfig = Boolean(supabaseConfig.url || supabaseConfig.anonKey);
@@ -89,27 +163,28 @@ window.switchTab = (tabName) => {
 };
 
 const persistLocalData = () => {
+    localStorage.setItem(STORAGE_KEYS.works, JSON.stringify(state.works));
+    localStorage.setItem(STORAGE_KEYS.activeWorkId, state.activeWorkId);
     localStorage.setItem(STORAGE_KEYS.services, JSON.stringify(state.services));
-    localStorage.setItem(STORAGE_KEYS.budgets, JSON.stringify(state.savedBudgets));
-    localStorage.setItem(STORAGE_KEYS.financials, JSON.stringify(state.financials));
-    localStorage.setItem(STORAGE_KEYS.workers, JSON.stringify(state.workers));
-    localStorage.setItem(STORAGE_KEYS.workLogs, JSON.stringify(state.workLogs));
-    localStorage.setItem(STORAGE_KEYS.vales, JSON.stringify(state.vales));
     localStorage.setItem(STORAGE_KEYS.messageSettings, JSON.stringify(state.messageSettings));
     if(state.companyLogo) localStorage.setItem(STORAGE_KEYS.companyLogo, state.companyLogo);
     else localStorage.removeItem(STORAGE_KEYS.companyLogo);
+    [
+        STORAGE_KEYS.budgets,
+        STORAGE_KEYS.financials,
+        STORAGE_KEYS.workers,
+        STORAGE_KEYS.workLogs,
+        STORAGE_KEYS.vales,
+        STORAGE_KEYS.currentDraft
+    ].forEach((key) => localStorage.removeItem(key));
 };
 
 const getAppData = () => ({
     services: state.services,
-    savedBudgets: state.savedBudgets,
-    financials: state.financials,
-    workers: state.workers,
-    workLogs: state.workLogs,
-    vales: state.vales,
     companyLogo: state.companyLogo,
     messageSettings: state.messageSettings,
-    currentDraft: loadJSON(STORAGE_KEYS.currentDraft, { client: '', project: '', items: currentBudgetItems })
+    works: state.works,
+    activeWorkId: state.activeWorkId
 });
 
 const setSyncStatus = (message, isError = false) => {
@@ -358,58 +433,130 @@ const applyAppData = (data) => {
         throw new Error('Os dados salvos na nuvem estão em um formato inválido.');
     }
 
-    state = {
-        services: Array.isArray(data.services) ? data.services : [...initialServices],
-        savedBudgets: Array.isArray(data.savedBudgets) ? data.savedBudgets : [],
-        financials: Array.isArray(data.financials) ? data.financials : [],
-        workers: Array.isArray(data.workers) ? data.workers : [],
-        workLogs: Array.isArray(data.workLogs) ? data.workLogs : [],
-        vales: Array.isArray(data.vales) ? data.vales : [],
-        companyLogo: typeof data.companyLogo === 'string' ? data.companyLogo : '',
-        messageSettings: {
-            ...defaultMessageSettings,
-            ...(data.messageSettings && typeof data.messageSettings === 'object' ? data.messageSettings : {})
-        }
-    };
-
-    const draft = data.currentDraft && typeof data.currentDraft === 'object'
-        ? data.currentDraft
-        : { client: '', project: '', items: [] };
-    currentBudgetItems = Array.isArray(draft.items) ? draft.items : [];
-    localStorage.setItem(STORAGE_KEYS.currentDraft, JSON.stringify({
-        client: typeof draft.client === 'string' ? draft.client : '',
-        project: typeof draft.project === 'string' ? draft.project : '',
-        items: currentBudgetItems
-    }));
+    state = createAppState(data);
+    currentBudgetItems = [...getActiveWork().currentDraft.items];
 };
 
 const renderAppData = () => {
+    renderWorkManager();
     renderServices();
     renderCompanyLogo();
     renderMessageSettings();
-    const draft = loadJSON(STORAGE_KEYS.currentDraft, { client: '', project: '' });
+    const activeWork = getActiveWork();
+    currentBudgetItems = [...activeWork.currentDraft.items];
+    const draft = activeWork.currentDraft;
     document.getElementById('client-name').value = draft.client || '';
     document.getElementById('client-project').value = draft.project || '';
     renderCurrentBudget();
+    renderSavedBudgets();
+    renderFinancials();
+    renderWorkers();
 };
 
 const clearLocalAppData = () => {
     Object.values(STORAGE_KEYS).forEach((key) => localStorage.removeItem(key));
-    state = {
+    state = createAppState({
         services: [...initialServices],
-        savedBudgets: [],
-        financials: [],
-        workers: [],
-        workLogs: [],
-        vales: [],
         companyLogo: '',
         messageSettings: { ...defaultMessageSettings }
-    };
-    currentBudgetItems = [];
+    });
+    currentBudgetItems = [...getActiveWork().currentDraft.items];
     renderAppData();
     document.getElementById('client-name').value = '';
     document.getElementById('client-project').value = '';
 };
+
+const renderWorkManager = () => {
+    const select = document.getElementById('active-work-select');
+    const list = document.getElementById('work-list');
+    select.innerHTML = '';
+    list.innerHTML = '';
+
+    state.works.filter(work => !work.archived).forEach((work) => {
+        const option = document.createElement('option');
+        option.value = work.id;
+        option.textContent = work.name;
+        select.appendChild(option);
+    });
+
+    state.works.forEach((work) => {
+        const row = document.createElement('div');
+        row.className = 'flex justify-between items-center gap-2 border rounded bg-white p-2';
+        const details = document.createElement('div');
+        details.className = 'min-w-0';
+        const title = document.createElement('strong');
+        title.className = 'block truncate text-xs text-gray-700';
+        title.textContent = work.name;
+        const subtitle = document.createElement('span');
+        subtitle.className = 'block truncate text-[10px] text-gray-500';
+        subtitle.textContent = `${work.client || 'Sem cliente'}${work.archived ? ' · Arquivada' : ''}`;
+        details.append(title, subtitle);
+
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'shrink-0 text-xs text-blue-700 underline';
+        button.textContent = work.archived ? 'Reativar' : 'Arquivar';
+        button.addEventListener('click', () => toggleWorkArchive(work.id));
+        row.append(details, button);
+        list.appendChild(row);
+    });
+
+    select.value = state.activeWorkId;
+};
+
+const toggleWorkArchive = (workId) => {
+    const work = state.works.find(item => item.id === workId);
+    if(!work) return;
+
+    if(!work.archived && state.works.filter(item => !item.archived).length === 1) {
+        return alert('Mantenha pelo menos uma obra ativa. Crie outra obra antes de arquivar esta.');
+    }
+
+    if(!confirm(work.archived
+        ? `Reativar a obra "${work.name}"?`
+        : `Arquivar "${work.name}"? Os dados e comprovantes serão mantidos.`)) return;
+
+    work.archived = !work.archived;
+    if(work.archived && state.activeWorkId === work.id) {
+        state.activeWorkId = state.works.find(item => !item.archived).id;
+        currentBudgetItems = [...getActiveWork().currentDraft.items];
+    } else if(!work.archived) {
+        state.activeWorkId = work.id;
+        currentBudgetItems = [...work.currentDraft.items];
+    }
+    renderAppData();
+    saveData();
+};
+
+document.getElementById('active-work-select').addEventListener('change', (event) => {
+    const selectedWork = state.works.find(work => work.id === event.target.value);
+    if(!selectedWork) return;
+
+    state.activeWorkId = selectedWork.id;
+    currentBudgetItems = [...selectedWork.currentDraft.items];
+    renderAppData();
+    saveData();
+});
+
+document.getElementById('form-add-work').addEventListener('submit', (event) => {
+    event.preventDefault();
+    const name = document.getElementById('work-name').value.trim();
+    const client = document.getElementById('work-client').value.trim();
+    if(!name) return alert('Informe o nome da obra.');
+
+    const work = normalizeWork({
+        id: getID(),
+        name,
+        client,
+        currentDraft: { client, project: name, items: [] }
+    });
+    state.works.push(work);
+    state.activeWorkId = work.id;
+    currentBudgetItems = [];
+    event.target.reset();
+    renderAppData();
+    saveData();
+});
 
 const handleAuthSession = async (session, eventName) => {
     const gate = document.getElementById('auth-gate');
@@ -958,7 +1105,8 @@ const shareBudgetTextWithLogo = async (msg) => {
 const persistCurrentBudgetDraft = () => {
     const client = document.getElementById('client-name')?.value || '';
     const project = document.getElementById('client-project')?.value || '';
-    localStorage.setItem(STORAGE_KEYS.currentDraft, JSON.stringify({ client, project, items: currentBudgetItems }));
+    getActiveWork().currentDraft = { client, project, items: currentBudgetItems };
+    persistLocalData();
     queueCloudSave();
 };
 
@@ -1023,7 +1171,7 @@ const renderCurrentBudget = () => {
 
 document.getElementById('btn-reset-app').addEventListener('click', async () => {
     if(!confirm('Limpar todos os dados do app?')) return;
-    const proofPaths = state.financials.map(item => item.proofPath).filter(Boolean);
+    const proofPaths = state.works.flatMap(work => work.financials.map(item => item.proofPath).filter(Boolean));
     clearLocalAppData();
     renderSavedBudgets();
     renderFinancials();
@@ -1439,7 +1587,7 @@ document.getElementById('form-add-proof').addEventListener('submit', async (even
         const extension = mimeType === 'application/pdf'
             ? 'pdf'
             : mimeType === 'image/png' ? 'png' : mimeType === 'image/webp' ? 'webp' : 'jpg';
-        uploadedPath = `${currentUser.id}/${transactionId}/comprovante.${extension}`;
+        uploadedPath = `${currentUser.id}/${getActiveWork().id}/${transactionId}/comprovante.${extension}`;
         const { error: uploadError } = await supabaseClient
             .storage
             .from('payment-proofs')
@@ -1687,14 +1835,8 @@ window.deleteWorker = (id) => {
     }
 };
 
-renderServices();
-renderCompanyLogo();
-renderMessageSettings();
-
-document.getElementById('client-name').value = budgetDraft.client || '';
-document.getElementById('client-project').value = budgetDraft.project || '';
+renderAppData();
 document.getElementById('client-name').addEventListener('input', persistCurrentBudgetDraft);
 document.getElementById('client-project').addEventListener('input', persistCurrentBudgetDraft);
 
-renderCurrentBudget();
 initializeAuthentication();
