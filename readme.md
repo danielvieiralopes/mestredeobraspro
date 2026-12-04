@@ -18,6 +18,8 @@ O sistema foi projetado para ser Mobile First (focado no uso pelo celular) e fun
 
 💰 Fluxo de Caixa: Controle simples de entradas (recebimentos) e saídas (gastos com material).
 
+📎 Comprovantes: Anexe comprovantes Pix ou bancários em imagem/PDF, revise os dados lidos localmente e salve o arquivo em armazenamento privado do Supabase.
+
 👷 Gestão de Equipe: Controle de diárias trabalhadas e gerenciamento de vales/adiantamentos para cálculo automático de pagamentos.
 
 🛠 Tecnologias Utilizadas
@@ -41,8 +43,8 @@ Projeto PEX – 2025
 O app continua funcionando localmente quando o Supabase não está configurado. Para ativar login Google e salvar os dados na nuvem:
 
 1. Crie um projeto no [Supabase](https://supabase.com/) e habilite o provedor Google em **Authentication → Providers**. Configure também as credenciais OAuth do Google e as URLs de redirecionamento autorizadas em **Authentication → URL Configuration** (incluindo a URL local de desenvolvimento e a URL publicada).
-2. No **SQL Editor** do Supabase, execute o conteúdo de `supabase-schema.sql`. A tabela aplica políticas RLS para que cada usuário só possa ler e alterar os próprios dados.
-3. Copie a URL do projeto e a chave **anon/public** (nunca use a `service_role`) para `url` e `anonKey` em `supabase-config.js`.
+2. No **SQL Editor** do Supabase, execute o conteúdo de `supabase-schema.sql`. O script cria a tabela e o bucket privado dos comprovantes, com políticas para que cada usuário só acesse os próprios dados e arquivos. Se já executou uma versão anterior do script, execute-o novamente para criar o bucket e as políticas do Storage.
+3. Copie a URL do projeto e a chave **publishable** (ou `anon` legada; nunca use `service_role`/`secret`) para `url` e `anonKey` em `supabase-config.js`.
 4. Para desenvolvimento local, execute `python -m http.server 8000` na pasta do projeto e abra `http://localhost:8000`. Inclua `http://localhost:8000/**` na lista de URLs de redirecionamento do Supabase. Em produção, publique em HTTPS e autorize também a URL publicada; o fluxo OAuth não funciona corretamente abrindo `index.html` diretamente como arquivo.
 
-Após o login, os serviços, orçamentos, fluxo de caixa, equipe, logo, preferências e rascunho são sincronizados por conta. O estado local existente é usado como ponto inicial quando a conta ainda não tem dados salvos.
+Após o login, os serviços, orçamentos, fluxo de caixa, equipe, logo, preferências e rascunho são sincronizados por conta. O estado local existente é usado como ponto inicial quando a conta ainda não tem dados salvos. A leitura dos comprovantes é feita no navegador; confira e corrija os campos reconhecidos antes de salvar. O arquivo só é enviado ao bucket privado do Supabase quando o lançamento é confirmado.

@@ -1,5 +1,12 @@
 const formatMoney = (val) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(val);
 const getID = () => Date.now().toString(36) + Math.random().toString(36).substr(2);
+const escapeHTML = (value) => String(value || '').replace(/[&<>"']/g, character => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;'
+})[character]);
 
 const STORAGE_KEYS = {
     services: 'obras_services',
@@ -148,6 +155,204 @@ const saveData = () => {
     queueCloudSave();
 };
 
+const saveDataAndWait = async () => {
+    persistLocalData();
+    clearTimeout(cloudSaveTimer);
+    if(!supabaseClient || !currentUser) throw new Error('Faça login para salvar dados na nuvem.');
+
+    const userId = currentUser.id;
+    const payload = {
+        user_id: userId,
+        data: getAppData(),
+        updated_at: new Date().toISOString()
+    };
+    const saveTask = cloudSaveQueue.then(async () => {
+        if(!currentUser || currentUser.id !== userId) throw new Error('A sessão mudou. Entre novamente e tente salvar.');
+        const { error } = await supabaseClient
+            .from('user_app_data')
+            .upsert(payload, { onConflict: 'user_id' });
+        if(error) throw error;
+        if(currentUser && currentUser.id === userId) setSyncStatus('Sincronizado');
+    });
+
+    cloudSaveQueue = saveTask.catch((error) => {
+        console.error('Falha ao salvar os dados no Supabase:', error);
+        if(currentUser && currentUser.id === userId) {
+            setSyncStatus('Erro ao salvar na nuvem.', true);
+        }
+    });
+    await saveTask;
+};
+
+const removeReceiptFiles = async (paths) => {
+    for(let offset = 0; offset < paths.length; offset += 100) {
+        const { error } = await supabaseClient
+            .storage
+            .from('payment-proofs')
+            .remove(paths.slice(offset, offset + 100));
+        if(error) throw error;
+    }
+};
+
+const browserLibraries = {};
+const loadBrowserLibrary = (src, globalName) => {
+    if(window[globalName]) return Promise.resolve(window[globalName]);
+    if(browserLibraries[src]) return browserLibraries[src];
+
+    browserLibraries[src] = new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = src;
+        script.async = true;
+        script.onload = () => {
+            if(window[globalName]) resolve(window[globalName]);
+            else reject(new Error(`A biblioteca ${globalName} não carregou corretamente.`));
+        };
+        script.onerror = () => reject(new Error(`Não foi possível carregar ${globalName}. Confira sua conexão.`));
+        document.head.appendChild(script);
+    }).catch((error) => {
+        delete browserLibraries[src];
+        throw error;
+    });
+    return browserLibraries[src];
+};
+
+const createReceiptOCRWorker = async (onProgress) => {
+    const tesseract = await loadBrowserLibrary(
+        'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js',
+        'Tesseract'
+    );
+    return tesseract.createWorker('por', undefined, {
+        logger: ({ status, progress }) => {
+            if(status === 'recognizing text' && Number.isFinite(progress)) {
+                onProgress(`Reconhecendo texto (${Math.round(progress * 100)}%)...`);
+            }
+        }
+    });
+};
+
+const getReceiptMimeType = (file) => {
+    const extension = file.name.split('.').pop().toLowerCase();
+    const mimeTypes = {
+        pdf: 'application/pdf',
+        jpg: 'image/jpeg',
+        jpeg: 'image/jpeg',
+        png: 'image/png',
+        webp: 'image/webp'
+    };
+    const mimeType = file.type || mimeTypes[extension];
+    if(!['application/pdf', 'image/jpeg', 'image/png', 'image/webp'].includes(mimeType)) {
+        throw new Error('Use uma imagem JPG, PNG ou WEBP, ou um arquivo PDF.');
+    }
+    if(file.size > 10 * 1024 * 1024) throw new Error('O comprovante deve ter no máximo 10 MB.');
+    return mimeType;
+};
+
+const readReceiptFile = async (file, onProgress) => {
+    const mimeType = getReceiptMimeType(file);
+    const isPDF = mimeType === 'application/pdf';
+
+    if(!isPDF) {
+        onProgress('Carregando o reconhecedor de texto em português...');
+        const worker = await createReceiptOCRWorker(onProgress);
+        try {
+            const { data } = await worker.recognize(file);
+            return data.text || '';
+        } finally {
+            await worker.terminate();
+        }
+    }
+
+    const pdfjs = await loadBrowserLibrary(
+        'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js',
+        'pdfjsLib'
+    );
+    pdfjs.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+    const pdf = await pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
+    const pageCount = Math.min(pdf.numPages, 3);
+    const pageTexts = [];
+    let worker = null;
+
+    try {
+        for(let pageNumber = 1; pageNumber <= pageCount; pageNumber++) {
+            onProgress(`Lendo página ${pageNumber} de ${pageCount}...`);
+            const page = await pdf.getPage(pageNumber);
+            const content = await page.getTextContent();
+            let pageText = content.items
+                .filter(item => typeof item.str === 'string')
+                .map(item => `${item.str}${item.hasEOL ? '\n' : ' '}`)
+                .join('');
+
+            if(pageText.trim().length < 25) {
+                if(!worker) worker = await createReceiptOCRWorker(onProgress);
+                const viewport = page.getViewport({ scale: 1.5 });
+                const canvas = document.createElement('canvas');
+                canvas.width = Math.ceil(viewport.width);
+                canvas.height = Math.ceil(viewport.height);
+                const context = canvas.getContext('2d');
+                await page.render({ canvasContext: context, viewport }).promise;
+                const { data } = await worker.recognize(canvas);
+                pageText = data.text || '';
+            }
+            pageTexts.push(pageText);
+        }
+    } finally {
+        if(worker) await worker.terminate();
+        await pdf.destroy();
+    }
+
+    if(pdf.numPages > pageCount) {
+        onProgress(`Foram lidas as primeiras ${pageCount} páginas do PDF.`);
+    }
+    return pageTexts.join('\n');
+};
+
+const extractReceiptFields = (text) => {
+    const lines = String(text || '').split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+    const normalize = value => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    const findParty = (labels) => {
+        for(let index = 0; index < lines.length; index++) {
+            const line = normalize(lines[index]);
+            const match = line.match(new RegExp(`^(?:${labels.join('|')})\\s*[:\\-]?\\s*(.*)$`, 'i'));
+            if(!match) continue;
+            const valueStart = match[0].length - match[1].length;
+            const value = lines[index].slice(valueStart).trim();
+            if(value) return value;
+            if(lines[index + 1] && normalize(lines[index + 1]).length < 90) return lines[index + 1];
+        }
+        return '';
+    };
+
+    const moneyPattern = /R\$\s*([\d.]+,\d{2})/i;
+    const labeledAmountLine = lines.find(line => {
+        const normalized = normalize(line);
+        return /^(valor|total|valor da transacao|valor transferido)\b/.test(normalized) && moneyPattern.test(line);
+    });
+    const amountMatch = (labeledAmountLine || text).match(moneyPattern);
+    const value = amountMatch ? Number(amountMatch[1].replace(/\./g, '').replace(',', '.')) : '';
+    const dateMatch = String(text || '').match(/\b(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})\b/);
+    const timeMatch = String(text || '').match(/\b([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?\b/);
+    let timestamp = '';
+
+    if(dateMatch && timeMatch) {
+        let year = dateMatch[3];
+        if(year.length === 2) year = `20${year}`;
+        const day = dateMatch[1].padStart(2, '0');
+        const month = dateMatch[2].padStart(2, '0');
+        const date = `${year}-${month}-${day}T${timeMatch[1].padStart(2, '0')}:${timeMatch[2]}`;
+        const parsedDate = new Date(date);
+        if(parsedDate.getFullYear() === Number(year)
+            && parsedDate.getMonth() + 1 === Number(month)
+            && parsedDate.getDate() === Number(day)) timestamp = date;
+    }
+
+    return {
+        from: findParty(['de', 'pagador', 'origem', 'remetente', 'transferido por', 'nome do pagador']),
+        to: findParty(['para', 'recebedor', 'favorecido', 'destino', 'beneficiario', 'nome do recebedor']),
+        value: Number.isFinite(value) && value > 0 ? value.toFixed(2) : '',
+        timestamp
+    };
+};
+
 const applyAppData = (data) => {
     if(!data || typeof data !== 'object' || Array.isArray(data)) {
         throw new Error('Os dados salvos na nuvem estão em um formato inválido.');
@@ -226,6 +431,7 @@ const handleAuthSession = async (session, eventName) => {
         signOutButton.classList.add('hidden');
         userLabel.classList.add('hidden');
         resetButton.classList.add('hidden');
+        document.getElementById('proof-storage-notice').classList.remove('hidden');
         message.textContent = eventName === 'SIGNED_OUT' ? 'Você saiu da sua conta.' : 'Entre para acessar seus dados salvos na nuvem.';
         if(eventName === 'SIGNED_OUT') clearLocalAppData();
         return;
@@ -266,6 +472,7 @@ const handleAuthSession = async (session, eventName) => {
         userLabel.classList.remove('hidden');
         signOutButton.classList.remove('hidden');
         resetButton.classList.remove('hidden');
+        document.getElementById('proof-storage-notice').classList.add('hidden');
         loadingUserId = null;
         gate.classList.add('hidden');
         app.classList.remove('hidden');
@@ -814,13 +1021,30 @@ const renderCurrentBudget = () => {
     persistCurrentBudgetDraft();
 };
 
-document.getElementById('btn-reset-app').addEventListener('click', () => {
-    if(confirm('Limpar todos os dados do app?')) {
-        clearLocalAppData();
-        renderSavedBudgets();
-        renderFinancials();
-        renderWorkers();
-        saveData();
+document.getElementById('btn-reset-app').addEventListener('click', async () => {
+    if(!confirm('Limpar todos os dados do app?')) return;
+    const proofPaths = state.financials.map(item => item.proofPath).filter(Boolean);
+    clearLocalAppData();
+    renderSavedBudgets();
+    renderFinancials();
+    renderWorkers();
+
+    try {
+        if(supabaseClient && currentUser) await saveDataAndWait();
+        else saveData();
+    } catch(error) {
+        console.error('Falha ao salvar a limpeza dos dados:', error);
+        alert(`Os dados foram limpos neste dispositivo, mas não foi possível sincronizar a limpeza: ${error.message || 'erro desconhecido'}.`);
+        return;
+    }
+
+    if(proofPaths.length && supabaseClient && currentUser) {
+        try {
+            await removeReceiptFiles(proofPaths);
+        } catch(error) {
+            console.error('Falha ao limpar comprovantes do Storage:', error);
+            alert(`Os lançamentos foram limpos, mas alguns arquivos não puderam ser removidos: ${error.message || 'erro desconhecido'}.`);
+        }
     }
 });
 
@@ -1072,21 +1296,32 @@ const renderFinancials = () => {
         if(f.type === 'in') totalIn += f.val;
         else totalOut += f.val;
 
+        const transactionDate = f.timestamp
+            ? new Date(f.timestamp).toLocaleString('pt-BR')
+            : f.date;
+        const parties = [
+            f.transferredFrom ? `De: ${escapeHTML(f.transferredFrom)}` : '',
+            f.transferredTo ? `Para: ${escapeHTML(f.transferredTo)}` : ''
+        ].filter(Boolean).join(' · ');
         const li = document.createElement('li');
-        li.className = 'py-2 flex justify-between items-center';
+        li.className = 'py-2 flex justify-between items-center gap-2';
         li.innerHTML = `
             <div class="flex items-center">
                 <span class="mr-2 text-base">${f.type === 'in' ? '🟢' : '🔴'}</span>
                 <div>
-                    <span class="block font-medium text-gray-700">${f.desc}</span>
-                    <span class="text-[10px] text-gray-400">${f.date}</span>
+                    <span class="block font-medium text-gray-700">${escapeHTML(f.desc)}</span>
+                    <span class="block text-[10px] text-gray-400">${escapeHTML(transactionDate)}</span>
+                    ${parties ? `<span class="block text-[10px] text-gray-500">${parties}</span>` : ''}
                 </div>
             </div>
-            <div class="flex items-center">
+            <div class="flex items-center shrink-0">
                 <span class="font-bold mr-2 ${f.type === 'in' ? 'text-green-600' : 'text-red-600'}">
                     ${f.type === 'in' ? '+' : '-'} ${formatMoney(f.val)}
                 </span>
-                <button onclick="deleteFin(${idx})" class="text-gray-300 hover:text-red-500">×</button>
+                <div class="flex flex-col items-center">
+                    ${f.proofPath ? `<button onclick="viewFinProof(${idx})" class="text-[10px] text-indigo-600 underline">Comprovante</button>` : ''}
+                    <button onclick="deleteFin(${idx})" class="text-gray-300 hover:text-red-500">×</button>
+                </div>
             </div>
         `;
         list.appendChild(li);
@@ -1099,6 +1334,180 @@ const renderFinancials = () => {
     const balEl = document.getElementById('fin-balance');
     balEl.innerText = formatMoney(bal);
     balEl.className = `font-bold text-sm ${bal >= 0 ? 'text-blue-600' : 'text-red-600'}`;
+};
+
+const setReceiptMessage = (message, isError = false) => {
+    const status = document.getElementById('proof-ocr-status');
+    status.textContent = message;
+    status.classList.toggle('text-red-600', isError);
+    status.classList.toggle('text-gray-500', !isError);
+};
+
+const resetReceiptReview = () => {
+    document.getElementById('proof-from').value = '';
+    document.getElementById('proof-to').value = '';
+    document.getElementById('proof-value').value = '';
+    document.getElementById('proof-timestamp').value = '';
+    document.getElementById('proof-description').value = '';
+    document.getElementById('proof-review').classList.add('hidden');
+};
+
+document.getElementById('proof-file').addEventListener('change', (event) => {
+    const file = event.target.files[0];
+    const readButton = document.getElementById('btn-read-proof');
+    const manualButton = document.getElementById('btn-manual-proof');
+    resetReceiptReview();
+    setReceiptMessage('');
+    readButton.disabled = !file;
+    manualButton.disabled = !file;
+    if(!file) return;
+
+    try {
+        getReceiptMimeType(file);
+        document.getElementById('proof-review').classList.remove('hidden');
+        setReceiptMessage('Use “Ler comprovante” para preencher os campos, ou preencha manualmente.');
+    } catch(error) {
+        readButton.disabled = true;
+        manualButton.disabled = true;
+        setReceiptMessage(error.message, true);
+    }
+});
+
+document.getElementById('btn-manual-proof').addEventListener('click', () => {
+    document.getElementById('proof-review').classList.remove('hidden');
+    setReceiptMessage('Preencha os dados conferindo o comprovante.');
+});
+
+document.getElementById('btn-read-proof').addEventListener('click', async () => {
+    const file = document.getElementById('proof-file').files[0];
+    if(!file) return;
+
+    const readButton = document.getElementById('btn-read-proof');
+    const manualButton = document.getElementById('btn-manual-proof');
+    readButton.disabled = true;
+    manualButton.disabled = true;
+    setReceiptMessage('Preparando leitura local do comprovante...');
+
+    try {
+        const text = await readReceiptFile(file, setReceiptMessage);
+        const fields = extractReceiptFields(text);
+        document.getElementById('proof-from').value = fields.from;
+        document.getElementById('proof-to').value = fields.to;
+        document.getElementById('proof-value').value = fields.value;
+        document.getElementById('proof-timestamp').value = fields.timestamp;
+        document.getElementById('proof-review').classList.remove('hidden');
+        setReceiptMessage(text.trim()
+            ? 'Leitura concluída. Confira os nomes, o valor e a data/hora; o OCR pode errar.'
+            : 'Não foi possível reconhecer texto. Preencha os campos manualmente.');
+    } catch(error) {
+        console.error('Falha ao ler o comprovante:', error);
+        document.getElementById('proof-review').classList.remove('hidden');
+        setReceiptMessage(`${error.message || 'Falha ao ler o comprovante.'} Você ainda pode preencher os campos manualmente.`, true);
+    } finally {
+        readButton.disabled = false;
+        manualButton.disabled = false;
+    }
+});
+
+document.getElementById('form-add-proof').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const file = document.getElementById('proof-file').files[0];
+    const type = document.getElementById('proof-type').value;
+    const description = document.getElementById('proof-description').value.trim();
+    const value = Number(document.getElementById('proof-value').value);
+    const localDate = document.getElementById('proof-timestamp').value;
+    const timestamp = new Date(localDate);
+    const saveButton = document.getElementById('btn-save-proof');
+    let uploadedPath = '';
+    let transactionId = '';
+
+    if(!supabaseClient || !currentUser) {
+        setReceiptMessage('Entre na sua conta Supabase antes de salvar um comprovante.', true);
+        return;
+    }
+
+    try {
+        const mimeType = getReceiptMimeType(file);
+        if(type !== 'in' && type !== 'out') throw new Error('Selecione recebimento ou pagamento.');
+        if(!description || !Number.isFinite(value) || value <= 0 || Number.isNaN(timestamp.getTime())) {
+            throw new Error('Confira a descrição, o valor e a data/hora.');
+        }
+
+        saveButton.disabled = true;
+        setReceiptMessage('Enviando o comprovante para sua área privada...');
+        transactionId = getID();
+        const extension = mimeType === 'application/pdf'
+            ? 'pdf'
+            : mimeType === 'image/png' ? 'png' : mimeType === 'image/webp' ? 'webp' : 'jpg';
+        uploadedPath = `${currentUser.id}/${transactionId}/comprovante.${extension}`;
+        const { error: uploadError } = await supabaseClient
+            .storage
+            .from('payment-proofs')
+            .upload(uploadedPath, file, { contentType: mimeType, upsert: false });
+        if(uploadError) throw uploadError;
+
+        state.financials.unshift({
+            id: transactionId,
+            type,
+            desc: description,
+            val: value,
+            date: timestamp.toLocaleDateString('pt-BR'),
+            timestamp: timestamp.toISOString(),
+            transferredFrom: document.getElementById('proof-from').value.trim(),
+            transferredTo: document.getElementById('proof-to').value.trim(),
+            proofPath: uploadedPath
+        });
+        await saveDataAndWait();
+
+        renderFinancials();
+        event.target.reset();
+        resetReceiptReview();
+        document.getElementById('btn-read-proof').disabled = true;
+        document.getElementById('btn-manual-proof').disabled = true;
+        setReceiptMessage('Comprovante e lançamento salvos.');
+    } catch(error) {
+        console.error('Falha ao salvar o comprovante:', error);
+        if(transactionId) state.financials = state.financials.filter(item => item.id !== transactionId);
+        if(transactionId) persistLocalData();
+        let cleanupMessage = '';
+        if(uploadedPath) {
+            try {
+                const { error: cleanupError } = await supabaseClient.storage.from('payment-proofs').remove([uploadedPath]);
+                if(cleanupError) throw cleanupError;
+            } catch(cleanupError) {
+                console.error('Não foi possível remover um upload incompleto:', cleanupError);
+                cleanupMessage = ' O arquivo foi enviado, mas a limpeza automática falhou; tente novamente mais tarde.';
+            }
+        }
+        renderFinancials();
+        setReceiptMessage(`Não foi possível salvar o comprovante: ${error.message || 'erro desconhecido'}.${cleanupMessage}`, true);
+    } finally {
+        saveButton.disabled = false;
+    }
+});
+
+window.viewFinProof = async (index) => {
+    const transaction = state.financials[index];
+    if(!transaction || !transaction.proofPath || !supabaseClient) return;
+    const proofWindow = window.open('about:blank', '_blank');
+    if(!proofWindow) {
+        alert('Permita a abertura de janelas para visualizar o comprovante.');
+        return;
+    }
+    proofWindow.opener = null;
+
+    try {
+        const { data, error } = await supabaseClient
+            .storage
+            .from('payment-proofs')
+            .createSignedUrl(transaction.proofPath, 60);
+        if(error) throw error;
+        proofWindow.location.replace(data.signedUrl);
+    } catch(error) {
+        proofWindow.close();
+        console.error('Falha ao abrir o comprovante:', error);
+        alert(`Não foi possível abrir o comprovante: ${error.message || 'erro desconhecido'}.`);
+    }
 };
 
 document.getElementById('form-add-fin').addEventListener('submit', (e) => {
@@ -1122,10 +1531,36 @@ document.getElementById('form-add-fin').addEventListener('submit', (e) => {
     document.getElementById('fin-val').value = '';
 });
 
-window.deleteFin = (idx) => {
+window.deleteFin = async (idx) => {
     if(confirm('Apagar registro?')) {
-        state.financials.splice(idx, 1);
-        saveData();
+        const transaction = state.financials[idx];
+        if(!transaction) return;
+        if(transaction.proofPath && (!supabaseClient || !currentUser)) {
+            return alert('Conecte-se à conta para excluir um lançamento com comprovante.');
+        }
+
+        state.financials = state.financials.filter(item => item.id !== transaction.id);
+        if(supabaseClient && currentUser) {
+            try {
+                await saveDataAndWait();
+            } catch(error) {
+                state.financials.splice(idx, 0, transaction);
+                persistLocalData();
+                renderFinancials();
+                return alert(`Não foi possível excluir o lançamento: ${error.message || 'erro desconhecido'}.`);
+            }
+        } else {
+            saveData();
+        }
+
+        if(transaction.proofPath) {
+            try {
+                await removeReceiptFiles([transaction.proofPath]);
+            } catch(error) {
+                console.error('Falha ao excluir o comprovante do Storage:', error);
+                alert(`O lançamento foi excluído, mas o arquivo não pôde ser removido: ${error.message || 'erro desconhecido'}.`);
+            }
+        }
         renderFinancials();
     }
 };

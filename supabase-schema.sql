@@ -26,3 +26,43 @@ create policy "Users can update their own app data"
     with check ((select auth.uid()) = user_id);
 
 grant select, insert, update on public.user_app_data to authenticated;
+
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values (
+    'payment-proofs',
+    'payment-proofs',
+    false,
+    10485760,
+    array['image/jpeg', 'image/png', 'image/webp', 'application/pdf']
+)
+on conflict (id) do update
+set public = false,
+    file_size_limit = excluded.file_size_limit,
+    allowed_mime_types = excluded.allowed_mime_types;
+
+drop policy if exists "Users can read their own payment proofs" on storage.objects;
+create policy "Users can read their own payment proofs"
+    on storage.objects for select
+    to authenticated
+    using (
+        bucket_id = 'payment-proofs'
+        and (storage.foldername(name))[1] = (select auth.uid()::text)
+    );
+
+drop policy if exists "Users can upload their own payment proofs" on storage.objects;
+create policy "Users can upload their own payment proofs"
+    on storage.objects for insert
+    to authenticated
+    with check (
+        bucket_id = 'payment-proofs'
+        and (storage.foldername(name))[1] = (select auth.uid()::text)
+    );
+
+drop policy if exists "Users can delete their own payment proofs" on storage.objects;
+create policy "Users can delete their own payment proofs"
+    on storage.objects for delete
+    to authenticated
+    using (
+        bucket_id = 'payment-proofs'
+        and (storage.foldername(name))[1] = (select auth.uid()::text)
+    );
