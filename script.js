@@ -38,7 +38,7 @@ const defaultMessageSettings = {
 };
 
 let state = {
-    services: loadJSON(STORAGE_KEYS.services, initialServices),
+    services: loadJSON(STORAGE_KEYS.services, [...initialServices]),
     savedBudgets: loadJSON(STORAGE_KEYS.budgets, []),
     financials: loadJSON(STORAGE_KEYS.financials, []),
     workers: loadJSON(STORAGE_KEYS.workers, []),
@@ -53,6 +53,14 @@ let state = {
 
 const budgetDraft = loadJSON(STORAGE_KEYS.currentDraft, { client: '', project: '', items: [] });
 let currentBudgetItems = Array.isArray(budgetDraft.items) ? budgetDraft.items : [];
+const supabaseConfig = window.SUPABASE_CONFIG || {};
+const hasSupabaseConfig = Boolean(supabaseConfig.url && supabaseConfig.anonKey);
+const hasAnySupabaseConfig = Boolean(supabaseConfig.url || supabaseConfig.anonKey);
+let supabaseClient = null;
+let currentUser = null;
+let loadingUserId = null;
+let cloudSaveTimer = null;
+let cloudSaveQueue = Promise.resolve();
 
 window.switchTab = (tabName) => {
     document.querySelectorAll('.view-section').forEach(el => el.classList.add('hidden'));
@@ -73,7 +81,7 @@ window.switchTab = (tabName) => {
     if(tabName === 'gestao') { renderFinancials(); renderWorkers(); }
 };
 
-const saveData = () => {
+const persistLocalData = () => {
     localStorage.setItem(STORAGE_KEYS.services, JSON.stringify(state.services));
     localStorage.setItem(STORAGE_KEYS.budgets, JSON.stringify(state.savedBudgets));
     localStorage.setItem(STORAGE_KEYS.financials, JSON.stringify(state.financials));
@@ -83,6 +91,246 @@ const saveData = () => {
     localStorage.setItem(STORAGE_KEYS.messageSettings, JSON.stringify(state.messageSettings));
     if(state.companyLogo) localStorage.setItem(STORAGE_KEYS.companyLogo, state.companyLogo);
     else localStorage.removeItem(STORAGE_KEYS.companyLogo);
+};
+
+const getAppData = () => ({
+    services: state.services,
+    savedBudgets: state.savedBudgets,
+    financials: state.financials,
+    workers: state.workers,
+    workLogs: state.workLogs,
+    vales: state.vales,
+    companyLogo: state.companyLogo,
+    messageSettings: state.messageSettings,
+    currentDraft: loadJSON(STORAGE_KEYS.currentDraft, { client: '', project: '', items: currentBudgetItems })
+});
+
+const setSyncStatus = (message, isError = false) => {
+    const status = document.getElementById('sync-status');
+    status.textContent = message;
+    status.classList.toggle('text-red-600', isError);
+    status.classList.toggle('text-gray-500', !isError);
+};
+
+const queueCloudSave = () => {
+    if(!supabaseClient || !currentUser) return;
+
+    clearTimeout(cloudSaveTimer);
+    setSyncStatus('Salvando na nuvem...');
+    cloudSaveTimer = setTimeout(() => {
+        const userId = currentUser.id;
+        const payload = {
+            user_id: userId,
+            data: getAppData(),
+            updated_at: new Date().toISOString()
+        };
+
+        cloudSaveQueue = cloudSaveQueue
+            .then(async () => {
+                if(!currentUser || currentUser.id !== userId) return;
+                const { error } = await supabaseClient
+                    .from('user_app_data')
+                    .upsert(payload, { onConflict: 'user_id' });
+                if(error) throw error;
+                if(currentUser && currentUser.id === userId) setSyncStatus('Sincronizado');
+            })
+            .catch((error) => {
+                console.error('Falha ao sincronizar dados com o Supabase:', error);
+                if(currentUser && currentUser.id === userId) {
+                    setSyncStatus('Erro ao salvar na nuvem. Verifique a conexão e a configuração.', true);
+                }
+            });
+    }, 700);
+};
+
+const saveData = () => {
+    persistLocalData();
+    queueCloudSave();
+};
+
+const applyAppData = (data) => {
+    if(!data || typeof data !== 'object' || Array.isArray(data)) {
+        throw new Error('Os dados salvos na nuvem estão em um formato inválido.');
+    }
+
+    state = {
+        services: Array.isArray(data.services) ? data.services : [...initialServices],
+        savedBudgets: Array.isArray(data.savedBudgets) ? data.savedBudgets : [],
+        financials: Array.isArray(data.financials) ? data.financials : [],
+        workers: Array.isArray(data.workers) ? data.workers : [],
+        workLogs: Array.isArray(data.workLogs) ? data.workLogs : [],
+        vales: Array.isArray(data.vales) ? data.vales : [],
+        companyLogo: typeof data.companyLogo === 'string' ? data.companyLogo : '',
+        messageSettings: {
+            ...defaultMessageSettings,
+            ...(data.messageSettings && typeof data.messageSettings === 'object' ? data.messageSettings : {})
+        }
+    };
+
+    const draft = data.currentDraft && typeof data.currentDraft === 'object'
+        ? data.currentDraft
+        : { client: '', project: '', items: [] };
+    currentBudgetItems = Array.isArray(draft.items) ? draft.items : [];
+    localStorage.setItem(STORAGE_KEYS.currentDraft, JSON.stringify({
+        client: typeof draft.client === 'string' ? draft.client : '',
+        project: typeof draft.project === 'string' ? draft.project : '',
+        items: currentBudgetItems
+    }));
+};
+
+const renderAppData = () => {
+    renderServices();
+    renderCompanyLogo();
+    renderMessageSettings();
+    const draft = loadJSON(STORAGE_KEYS.currentDraft, { client: '', project: '' });
+    document.getElementById('client-name').value = draft.client || '';
+    document.getElementById('client-project').value = draft.project || '';
+    renderCurrentBudget();
+};
+
+const clearLocalAppData = () => {
+    Object.values(STORAGE_KEYS).forEach((key) => localStorage.removeItem(key));
+    state = {
+        services: [...initialServices],
+        savedBudgets: [],
+        financials: [],
+        workers: [],
+        workLogs: [],
+        vales: [],
+        companyLogo: '',
+        messageSettings: { ...defaultMessageSettings }
+    };
+    currentBudgetItems = [];
+    renderAppData();
+    document.getElementById('client-name').value = '';
+    document.getElementById('client-project').value = '';
+};
+
+const handleAuthSession = async (session, eventName) => {
+    const gate = document.getElementById('auth-gate');
+    const app = document.getElementById('app-shell');
+    const message = document.getElementById('auth-message');
+    const signInButton = document.getElementById('btn-sign-in');
+    const signOutButton = document.getElementById('btn-sign-out');
+    const userLabel = document.getElementById('auth-user');
+    const resetButton = document.getElementById('btn-reset-app');
+
+    if(!session || !session.user) {
+        currentUser = null;
+        loadingUserId = null;
+        clearTimeout(cloudSaveTimer);
+        app.classList.add('hidden');
+        gate.classList.remove('hidden');
+        signInButton.disabled = false;
+        signInButton.classList.remove('hidden');
+        signOutButton.classList.add('hidden');
+        userLabel.classList.add('hidden');
+        resetButton.classList.add('hidden');
+        message.textContent = eventName === 'SIGNED_OUT' ? 'Você saiu da sua conta.' : 'Entre para acessar seus dados salvos na nuvem.';
+        if(eventName === 'SIGNED_OUT') clearLocalAppData();
+        return;
+    }
+
+    const user = session.user;
+    if(currentUser && currentUser.id === user.id && (!app.classList.contains('hidden') || loadingUserId === user.id)) return;
+
+    currentUser = user;
+    loadingUserId = user.id;
+    app.classList.add('hidden');
+    gate.classList.remove('hidden');
+    signInButton.disabled = true;
+    signInButton.classList.add('hidden');
+    message.textContent = 'Carregando seus dados...';
+
+    try {
+        const { data: savedData, error } = await supabaseClient
+            .from('user_app_data')
+            .select('data')
+            .eq('user_id', user.id)
+            .maybeSingle();
+        if(error) throw error;
+        if(!currentUser || currentUser.id !== user.id) return;
+
+        if(savedData) {
+            applyAppData(savedData.data);
+            persistLocalData();
+            renderAppData();
+        } else {
+            persistLocalData();
+        }
+
+        const displayName = user.user_metadata && user.user_metadata.full_name
+            ? user.user_metadata.full_name
+            : user.email || 'Conta Google';
+        userLabel.textContent = displayName;
+        userLabel.classList.remove('hidden');
+        signOutButton.classList.remove('hidden');
+        resetButton.classList.remove('hidden');
+        loadingUserId = null;
+        gate.classList.add('hidden');
+        app.classList.remove('hidden');
+        setSyncStatus(savedData ? 'Sincronizado' : 'Salvando seus dados na nuvem...');
+        if(!savedData) queueCloudSave();
+    } catch(error) {
+        if(!currentUser || currentUser.id !== user.id) return;
+        console.error('Não foi possível carregar os dados do Supabase:', error);
+        loadingUserId = null;
+        signInButton.disabled = false;
+        signInButton.classList.remove('hidden');
+        signInButton.textContent = 'Tentar novamente';
+        userLabel.textContent = user.email || 'Conta Google';
+        userLabel.classList.remove('hidden');
+        signOutButton.classList.remove('hidden');
+        resetButton.classList.add('hidden');
+        message.textContent = `Não foi possível carregar seus dados: ${error.message || 'erro desconhecido'}. Confira a configuração do Supabase e tente novamente.`;
+    }
+};
+
+const initializeAuthentication = () => {
+    const gate = document.getElementById('auth-gate');
+    const app = document.getElementById('app-shell');
+    const message = document.getElementById('auth-message');
+
+    if(!hasAnySupabaseConfig) {
+        gate.classList.add('hidden');
+        app.classList.remove('hidden');
+        setSyncStatus('Modo local — configure o Supabase para ativar login e sincronização.');
+        return;
+    }
+
+    gate.classList.remove('hidden');
+    app.classList.add('hidden');
+    document.getElementById('btn-reset-app').classList.add('hidden');
+    if(!hasSupabaseConfig) {
+        message.textContent = 'Configuração incompleta. Preencha a URL e a chave anon/public em supabase-config.js.';
+        document.getElementById('btn-sign-in').disabled = true;
+        return;
+    }
+
+    if(!window.supabase || typeof window.supabase.createClient !== 'function') {
+        message.textContent = 'Não foi possível carregar o cliente Supabase. Verifique sua conexão e recarregue a página.';
+        document.getElementById('btn-sign-in').disabled = true;
+        return;
+    }
+
+    try {
+        supabaseClient = window.supabase.createClient(supabaseConfig.url, supabaseConfig.anonKey);
+        supabaseClient.auth.onAuthStateChange((event, session) => {
+            setTimeout(() => { void handleAuthSession(session, event); }, 0);
+        });
+
+        supabaseClient.auth.getSession().then(({ data, error }) => {
+            if(error) throw error;
+            return handleAuthSession(data.session, 'INITIAL_SESSION');
+        }).catch((error) => {
+            console.error('Não foi possível iniciar a sessão Supabase:', error);
+            message.textContent = `Erro ao verificar a sessão: ${error.message || 'erro desconhecido'}. Recarregue a página para tentar novamente.`;
+        });
+    } catch(error) {
+        console.error('Configuração inválida do Supabase:', error);
+        message.textContent = `Configuração inválida do Supabase: ${error.message || 'verifique a URL do projeto'}.`;
+        document.getElementById('btn-sign-in').disabled = true;
+    }
 };
 
 const renderMessageSettings = () => {
@@ -504,6 +752,7 @@ const persistCurrentBudgetDraft = () => {
     const client = document.getElementById('client-name')?.value || '';
     const project = document.getElementById('client-project')?.value || '';
     localStorage.setItem(STORAGE_KEYS.currentDraft, JSON.stringify({ client, project, items: currentBudgetItems }));
+    queueCloudSave();
 };
 
 const renderServices = () => {
@@ -566,9 +815,45 @@ const renderCurrentBudget = () => {
 };
 
 document.getElementById('btn-reset-app').addEventListener('click', () => {
-    if(confirm('Limpar todos os dados do app?')) { 
-        Object.values(STORAGE_KEYS).forEach((key) => localStorage.removeItem(key));
-        location.reload(); 
+    if(confirm('Limpar todos os dados do app?')) {
+        clearLocalAppData();
+        renderSavedBudgets();
+        renderFinancials();
+        renderWorkers();
+        saveData();
+    }
+});
+
+document.getElementById('btn-sign-in').addEventListener('click', async () => {
+    const button = document.getElementById('btn-sign-in');
+    const message = document.getElementById('auth-message');
+    button.disabled = true;
+    message.textContent = 'Redirecionando para o Google...';
+
+    try {
+        if(currentUser) {
+            await handleAuthSession({ user: currentUser }, 'RETRY');
+            return;
+        }
+        const { error } = await supabaseClient.auth.signInWithOAuth({
+            provider: 'google',
+            options: { redirectTo: window.location.href }
+        });
+        if(error) throw error;
+    } catch(error) {
+        console.error('Falha ao iniciar login com Google:', error);
+        message.textContent = `Não foi possível iniciar o login: ${error.message || 'erro desconhecido'}.`;
+        button.disabled = false;
+    }
+});
+
+document.getElementById('btn-sign-out').addEventListener('click', async () => {
+    try {
+        const { error } = await supabaseClient.auth.signOut();
+        if(error) throw error;
+    } catch(error) {
+        console.error('Falha ao sair da conta:', error);
+        setSyncStatus(`Não foi possível sair: ${error.message || 'erro desconhecido'}.`, true);
     }
 });
 
@@ -977,3 +1262,4 @@ document.getElementById('client-name').addEventListener('input', persistCurrentB
 document.getElementById('client-project').addEventListener('input', persistCurrentBudgetDraft);
 
 renderCurrentBudget();
+initializeAuthentication();
