@@ -22,6 +22,43 @@ const STORAGE_KEYS = {
     messageSettings: 'obras_messageSettings'
 };
 
+const PAYMENT_BUCKET = 'payment-proofs';
+const EVIDENCE_BUCKET = 'work-evidence';
+const MAX_EVIDENCE_FILE_SIZE = 50 * 1024 * 1024;
+const getLocalDateISO = (date = new Date()) => {
+    const year = date.getFullYear();
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    const day = String(date.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+};
+const toDateISO = (value) => {
+    if(typeof value !== 'string' || !value) return '';
+    if(/^\d{4}-\d{2}-\d{2}/.test(value)) return value.slice(0, 10);
+    const match = value.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+    return match ? `${match[3]}-${match[2].padStart(2, '0')}-${match[1].padStart(2, '0')}` : '';
+};
+const isValidDateISO = (value) => {
+    const dateISO = toDateISO(value);
+    if(!dateISO || !/^\d{4}-\d{2}-\d{2}$/.test(dateISO)) return false;
+    const [year, month, day] = dateISO.split('-').map(Number);
+    const date = new Date(year, month - 1, day);
+    return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day;
+};
+const formatDateForDisplay = (value) => {
+    const dateISO = toDateISO(value);
+    if(!dateISO) return value || '';
+    const [year, month, day] = dateISO.split('-').map(Number);
+    return new Date(year, month - 1, day).toLocaleDateString('pt-BR');
+};
+const rentalBillableDays = (startDate, endDate) => {
+    const start = toDateISO(startDate);
+    const end = toDateISO(endDate);
+    if(!start || !end || end < start) return 0;
+    const startTime = Date.parse(`${start}T12:00:00Z`);
+    const endTime = Date.parse(`${end}T12:00:00Z`);
+    return Math.max(1, Math.floor((endTime - startTime) / 86400000));
+};
+
 const loadJSON = (key, fallback) => {
     try {
         const raw = localStorage.getItem(key);
@@ -62,6 +99,8 @@ const normalizeWork = (work) => {
         workers: Array.isArray(source.workers) ? source.workers : [],
         workLogs: Array.isArray(source.workLogs) ? source.workLogs : [],
         vales: Array.isArray(source.vales) ? source.vales : [],
+        rentals: Array.isArray(source.rentals) ? source.rentals : [],
+        evidence: Array.isArray(source.evidence) ? source.evidence : [],
         currentDraft: {
             client: typeof draft.client === 'string' ? draft.client : client,
             project: typeof draft.project === 'string' ? draft.project : name,
@@ -83,6 +122,8 @@ const createAppState = (data = {}) => {
             workers: data.workers,
             workLogs: data.workLogs,
             vales: data.vales,
+            rentals: data.rentals,
+            evidence: data.evidence,
             currentDraft: data.currentDraft
         }));
     }
@@ -113,7 +154,11 @@ const createAppState = (data = {}) => {
         get workLogs() { return activeWork().workLogs; },
         set workLogs(value) { activeWork().workLogs = value; },
         get vales() { return activeWork().vales; },
-        set vales(value) { activeWork().vales = value; }
+        set vales(value) { activeWork().vales = value; },
+        get rentals() { return activeWork().rentals; },
+        set rentals(value) { activeWork().rentals = value; },
+        get evidence() { return activeWork().evidence; },
+        set evidence(value) { activeWork().evidence = value; }
     };
     return appState;
 };
@@ -159,7 +204,9 @@ window.switchTab = (tabName) => {
     }
 
     if(tabName === 'historico') renderSavedBudgets();
-    if(tabName === 'gestao') { renderFinancials(); renderWorkers(); }
+    if(tabName === 'gestao') { renderFinancials(); renderWorkers(); renderRentals(); }
+    if(tabName === 'evolucao') renderEvidence();
+    if(tabName === 'relatorios') renderReports();
 };
 
 const persistLocalData = () => {
@@ -263,7 +310,17 @@ const removeReceiptFiles = async (paths) => {
     for(let offset = 0; offset < paths.length; offset += 100) {
         const { error } = await supabaseClient
             .storage
-            .from('payment-proofs')
+            .from(PAYMENT_BUCKET)
+            .remove(paths.slice(offset, offset + 100));
+        if(error) throw error;
+    }
+};
+
+const removeEvidenceFiles = async (paths) => {
+    for(let offset = 0; offset < paths.length; offset += 100) {
+        const { error } = await supabaseClient
+            .storage
+            .from(EVIDENCE_BUCKET)
             .remove(paths.slice(offset, offset + 100));
         if(error) throw error;
     }
@@ -451,6 +508,9 @@ const renderAppData = () => {
     renderSavedBudgets();
     renderFinancials();
     renderWorkers();
+    renderRentals();
+    if(!document.getElementById('view-evolucao').classList.contains('hidden')) renderEvidence();
+    renderReports();
 };
 
 const clearLocalAppData = () => {
@@ -1172,6 +1232,7 @@ const renderCurrentBudget = () => {
 document.getElementById('btn-reset-app').addEventListener('click', async () => {
     if(!confirm('Limpar todos os dados do app?')) return;
     const proofPaths = state.works.flatMap(work => work.financials.map(item => item.proofPath).filter(Boolean));
+    const evidencePaths = state.works.flatMap(work => work.evidence.map(item => item.path).filter(Boolean));
     clearLocalAppData();
     renderSavedBudgets();
     renderFinancials();
@@ -1192,6 +1253,14 @@ document.getElementById('btn-reset-app').addEventListener('click', async () => {
         } catch(error) {
             console.error('Falha ao limpar comprovantes do Storage:', error);
             alert(`Os lançamentos foram limpos, mas alguns arquivos não puderam ser removidos: ${error.message || 'erro desconhecido'}.`);
+        }
+    }
+    if(evidencePaths.length && supabaseClient && currentUser) {
+        try {
+            await removeEvidenceFiles(evidencePaths);
+        } catch(error) {
+            console.error('Falha ao limpar mídias do Storage:', error);
+            alert(`Os dados foram limpos, mas algumas mídias não puderam ser removidas: ${error.message || 'erro desconhecido'}.`);
         }
     }
 });
@@ -1441,16 +1510,29 @@ const renderFinancials = () => {
     let totalOut = 0;
 
     state.financials.forEach((f, idx) => {
-        if(f.type === 'in') totalIn += f.val;
-        else totalOut += f.val;
+        const amount = Number(f.val) || 0;
+        if(f.type === 'in') totalIn += amount;
+        else totalOut += amount;
 
         const transactionDate = f.timestamp
             ? new Date(f.timestamp).toLocaleString('pt-BR')
-            : f.date;
+            : formatDateForDisplay(f.date);
         const parties = [
             f.transferredFrom ? `De: ${escapeHTML(f.transferredFrom)}` : '',
             f.transferredTo ? `Para: ${escapeHTML(f.transferredTo)}` : ''
         ].filter(Boolean).join(' · ');
+        const categoryLabels = {
+            recebimentos: 'Recebimentos',
+            material: 'Materiais',
+            servico: 'Serviços / fornecedor',
+            'pagamento-funcionario': 'Pagamento de funcionário',
+            locacao: 'Locação',
+            outros: 'Outros'
+        };
+        const transactionMeta = [
+            f.category ? categoryLabels[f.category] || f.category : '',
+            f.paymentMethod ? `Forma: ${f.paymentMethod}` : ''
+        ].filter(Boolean).map(escapeHTML).join(' · ');
         const li = document.createElement('li');
         li.className = 'py-2 flex justify-between items-center gap-2';
         li.innerHTML = `
@@ -1460,6 +1542,7 @@ const renderFinancials = () => {
                     <span class="block font-medium text-gray-700">${escapeHTML(f.desc)}</span>
                     <span class="block text-[10px] text-gray-400">${escapeHTML(transactionDate)}</span>
                     ${parties ? `<span class="block text-[10px] text-gray-500">${parties}</span>` : ''}
+                    ${transactionMeta ? `<span class="block text-[10px] text-gray-500">${transactionMeta}</span>` : ''}
                 </div>
             </div>
             <div class="flex items-center shrink-0">
@@ -1482,6 +1565,462 @@ const renderFinancials = () => {
     const balEl = document.getElementById('fin-balance');
     balEl.innerText = formatMoney(bal);
     balEl.className = `font-bold text-sm ${bal >= 0 ? 'text-blue-600' : 'text-red-600'}`;
+};
+
+const getPaymentsForWorker = (workerId) => state.financials
+    .filter(item => item.type === 'out' && item.workerId === workerId);
+
+const getWorkerTotals = (worker, fromDate = '', toDate = '') => {
+    const inRange = (value) => {
+        const date = toDateISO(value);
+        return date && (!fromDate || date >= fromDate) && (!toDate || date <= toDate);
+    };
+    const logs = state.workLogs.filter(item => item.workerId === worker.id && inRange(item.workDate || item.date));
+    const vales = state.vales.filter(item => item.workerId === worker.id && inRange(item.date));
+    const payments = getPaymentsForWorker(worker.id).filter(item => inRange(item.date || item.timestamp));
+    const gross = logs.length * Number(worker.rate || 0);
+    const advances = vales.reduce((total, item) => total + (Number(item.value) || 0), 0);
+    const paid = payments.reduce((total, item) => total + (Number(item.val) || 0), 0);
+    return { days: logs.length, gross, advances, paid, due: gross - advances - paid };
+};
+
+const getRentalTotals = (rental) => {
+    const payments = state.financials.filter(item => item.type === 'out' && item.rentalId === rental.id);
+    const paid = payments.reduce((total, item) => total + (Number(item.val) || 0), 0);
+    const endDate = rental.returnedDate || getLocalDateISO();
+    const days = rentalBillableDays(rental.startDate, endDate);
+    return {
+        days,
+        accrued: days * (Number(rental.dailyRate) || 0),
+        paid
+    };
+};
+
+const escapeCSV = (value) => {
+    let text = String(value == null ? '' : value);
+    if(/^[=+\-@]/.test(text)) text = `'${text}`;
+    return `"${text.replace(/"/g, '""')}"`;
+};
+
+const renderReports = () => {
+    const fromInput = document.getElementById('report-from');
+    const toInput = document.getElementById('report-to');
+    if(!fromInput.value) {
+        const today = new Date();
+        fromInput.value = getLocalDateISO(new Date(today.getFullYear(), today.getMonth(), 1));
+    }
+    if(!toInput.value) toInput.value = getLocalDateISO();
+    const fromDate = fromInput.value;
+    const toDate = toInput.value;
+    const report = document.getElementById('report-content');
+    if(fromDate && toDate && fromDate > toDate) {
+        report.innerHTML = '<p class="card p-3 text-sm text-red-600">A data inicial deve ser anterior à data final.</p>';
+        return;
+    }
+
+    const inRange = (value) => {
+        const date = toDateISO(value);
+        return date && (!fromDate || date >= fromDate) && (!toDate || date <= toDate);
+    };
+    const transactions = state.financials.filter(item => inRange(item.date || item.timestamp));
+    const totalIn = transactions.filter(item => item.type === 'in')
+        .reduce((total, item) => total + (Number(item.val) || 0), 0);
+    const totalOut = transactions.filter(item => item.type === 'out')
+        .reduce((total, item) => total + (Number(item.val) || 0), 0);
+    const categories = new Map();
+    transactions.forEach((item) => {
+        const label = item.category || (item.type === 'in' ? 'Recebimentos' : 'Outros pagamentos');
+        const row = categories.get(label) || { in: 0, out: 0 };
+        row[item.type] += Number(item.val) || 0;
+        categories.set(label, row);
+    });
+    const monthly = new Map();
+    transactions.forEach((item) => {
+        const month = toDateISO(item.date || item.timestamp).slice(0, 7);
+        if(!month) return;
+        const row = monthly.get(month) || { in: 0, out: 0 };
+        row[item.type] += Number(item.val) || 0;
+        monthly.set(month, row);
+    });
+
+    const workers = state.workers.map(worker => ({ worker, totals: getWorkerTotals(worker, fromDate, toDate) }));
+    const rentals = state.rentals.filter(item => inRange(item.startDate)
+        || state.financials.some(payment => payment.rentalId === item.id && inRange(payment.date || payment.timestamp)));
+    const rentalEstimate = rentals.reduce((total, rental) => total + getRentalTotals(rental).accrued, 0);
+    const categoryRows = Array.from(categories.entries()).map(([label, totals]) => `
+        <tr class="border-t">
+            <td class="py-2">${escapeHTML(label)}</td>
+            <td class="py-2 text-right text-green-700">${formatMoney(totals.in)}</td>
+            <td class="py-2 text-right text-red-700">${formatMoney(totals.out)}</td>
+        </tr>`).join('');
+    const monthlyRows = Array.from(monthly.entries()).sort(([a], [b]) => a.localeCompare(b)).map(([month, totals]) => {
+        const [year, monthNumber] = month.split('-').map(Number);
+        const label = new Date(year, monthNumber - 1, 1).toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' });
+        return `<tr class="border-t"><td class="py-2">${escapeHTML(label)}</td><td class="py-2 text-right text-green-700">${formatMoney(totals.in)}</td><td class="py-2 text-right text-red-700">${formatMoney(totals.out)}</td></tr>`;
+    }).join('');
+    const workerRows = workers.map(({ worker, totals }) => `
+        <tr class="border-t">
+            <td class="py-2">${escapeHTML(worker.name)}</td>
+            <td class="py-2 text-right">${totals.days}</td>
+            <td class="py-2 text-right">${formatMoney(totals.gross)}</td>
+            <td class="py-2 text-right">${formatMoney(totals.advances)}</td>
+            <td class="py-2 text-right">${formatMoney(totals.paid)}</td>
+            <td class="py-2 text-right font-bold">${formatMoney(totals.due)}</td>
+        </tr>`).join('');
+
+    report.innerHTML = `
+        <div class="card p-4">
+            <h3 class="font-bold text-gray-800 mb-3">Fluxo de caixa (${formatDateForDisplay(fromDate)} – ${formatDateForDisplay(toDate)})</h3>
+            <div class="grid grid-cols-3 gap-2 text-center">
+                <div class="rounded bg-green-50 p-2"><span class="block text-[10px] text-gray-500">Entradas</span><strong class="text-xs text-green-700">${formatMoney(totalIn)}</strong></div>
+                <div class="rounded bg-red-50 p-2"><span class="block text-[10px] text-gray-500">Saídas</span><strong class="text-xs text-red-700">${formatMoney(totalOut)}</strong></div>
+                <div class="rounded bg-gray-100 p-2"><span class="block text-[10px] text-gray-500">Saldo</span><strong class="text-xs">${formatMoney(totalIn - totalOut)}</strong></div>
+            </div>
+            <h4 class="mt-4 text-sm font-bold">Por categoria</h4>
+            <div class="overflow-x-auto"><table class="mt-1 w-full text-xs"><thead><tr class="text-gray-500"><th class="py-1 text-left">Categoria</th><th class="py-1 text-right">Entradas</th><th class="py-1 text-right">Saídas</th></tr></thead><tbody>${categoryRows || '<tr><td colspan="3" class="py-2 text-gray-400">Sem movimentações no período.</td></tr>'}</tbody></table></div>
+            <h4 class="mt-4 text-sm font-bold">Por mês</h4>
+            <div class="overflow-x-auto"><table class="mt-1 w-full text-xs"><thead><tr class="text-gray-500"><th class="py-1 text-left">Mês</th><th class="py-1 text-right">Entradas</th><th class="py-1 text-right">Saídas</th></tr></thead><tbody>${monthlyRows || '<tr><td colspan="3" class="py-2 text-gray-400">Sem movimentações no período.</td></tr>'}</tbody></table></div>
+        </div>
+        <div class="card p-4">
+            <h3 class="font-bold text-gray-800 mb-2">Funcionários no período</h3>
+            <p class="mb-2 text-[10px] text-gray-500">O saldo a pagar considera diárias registradas menos vales e pagamentos lançados.</p>
+            <div class="overflow-x-auto"><table class="w-full text-[10px]"><thead><tr class="text-gray-500"><th class="py-1 text-left">Nome</th><th class="py-1 text-right">Dias</th><th class="py-1 text-right">Bruto</th><th class="py-1 text-right">Vales</th><th class="py-1 text-right">Pago</th><th class="py-1 text-right">Pendente</th></tr></thead><tbody>${workerRows || '<tr><td colspan="6" class="py-2 text-gray-400">Nenhum funcionário cadastrado.</td></tr>'}</tbody></table></div>
+        </div>
+        <div class="card p-4">
+            <h3 class="font-bold text-gray-800">Locações com retirada ou pagamento no período</h3>
+            <p class="mt-2 text-sm">Custo estimado acumulado: <strong>${formatMoney(rentalEstimate)}</strong></p>
+            <p class="text-[10px] text-gray-500">Estimativa pela diferença entre as datas, com mínimo de uma diária; não representa necessariamente o valor já pago.</p>
+            <ul class="mt-2 divide-y text-xs">${rentals.map(rental => {
+                const totals = getRentalTotals(rental);
+                const paidInRange = state.financials.filter(payment => payment.rentalId === rental.id && inRange(payment.date || payment.timestamp))
+                    .reduce((total, payment) => total + (Number(payment.val) || 0), 0);
+                return `<li class="py-2 flex justify-between gap-2"><span>${escapeHTML(rental.equipment)} · ${totals.days} diária(s) · Pago no período: ${formatMoney(paidInRange)}</span><strong>${formatMoney(totals.accrued)}</strong></li>`;
+            }).join('') || '<li class="py-2 text-gray-400">Nenhuma locação iniciada no período.</li>'}</ul>
+        </div>`;
+};
+
+document.getElementById('report-from').addEventListener('change', renderReports);
+document.getElementById('report-to').addEventListener('change', renderReports);
+document.getElementById('btn-export-report').addEventListener('click', () => {
+    const fromDate = document.getElementById('report-from').value;
+    const toDate = document.getElementById('report-to').value;
+    if(fromDate && toDate && fromDate > toDate) return alert('A data inicial deve ser anterior à data final.');
+    const inRange = (value) => {
+        const date = toDateISO(value);
+        return date && (!fromDate || date >= fromDate) && (!toDate || date <= toDate);
+    };
+    const rows = [['Tipo', 'Data', 'Descrição', 'Categoria', 'Valor (R$)']];
+    state.financials.filter(item => inRange(item.date || item.timestamp)).forEach((item) => {
+        rows.push([
+            item.type === 'in' ? 'Entrada' : 'Saída',
+            formatDateForDisplay(item.date || item.timestamp),
+            item.desc,
+            item.category || '',
+            (Number(item.val) || 0).toFixed(2).replace('.', ',')
+        ]);
+    });
+    state.workers.forEach((worker) => {
+        const totals = getWorkerTotals(worker, fromDate, toDate);
+        rows.push([
+            'Resumo funcionário',
+            `${fromDate} a ${toDate}`,
+            `${worker.name} - ${totals.days} diária(s); bruto ${totals.gross.toFixed(2)}; vales ${totals.advances.toFixed(2)}; pago ${totals.paid.toFixed(2)}`,
+            'Pendente de pagamento',
+            totals.due.toFixed(2).replace('.', ',')
+        ]);
+    });
+    state.rentals.filter(item => inRange(item.startDate)
+        || state.financials.some(payment => payment.rentalId === item.id && inRange(payment.date || payment.timestamp)))
+        .forEach((rental) => {
+        const totals = getRentalTotals(rental);
+        const paidInRange = state.financials.filter(payment => payment.rentalId === rental.id && inRange(payment.date || payment.timestamp))
+            .reduce((total, payment) => total + (Number(payment.val) || 0), 0);
+        rows.push([
+            'Estimativa locação',
+            rental.startDate,
+            `${rental.equipment} - ${totals.days} diária(s); pago no período ${paidInRange.toFixed(2)}`,
+            rental.supplier,
+            totals.accrued.toFixed(2).replace('.', ',')
+        ]);
+    });
+    const csv = `\uFEFF${rows.map(row => row.map(escapeCSV).join(';')).join('\r\n')}`;
+    downloadFile(new File([csv], `relatorio-${fromDate || 'inicio'}-${toDate || 'hoje'}.csv`, { type: 'text/csv;charset=utf-8' }));
+});
+
+const getEvidenceMimeType = (file) => {
+    if(!file || file.size <= 0 || file.size > MAX_EVIDENCE_FILE_SIZE) {
+        throw new Error('Selecione uma foto ou vídeo válido de até 50 MB.');
+    }
+    const extension = file.name.split('.').pop().toLowerCase();
+    const mimeTypes = {
+        jpg: 'image/jpeg',
+        jpeg: 'image/jpeg',
+        png: 'image/png',
+        webp: 'image/webp',
+        mp4: 'video/mp4',
+        mov: 'video/quicktime',
+        webm: 'video/webm'
+    };
+    const mimeType = mimeTypes[extension];
+    if(!mimeType || (file.type && file.type !== mimeType)) {
+        throw new Error('Formato não permitido. Use JPG, PNG, WebP, MP4, MOV ou WebM.');
+    }
+    return mimeType;
+};
+
+const renderEvidence = async () => {
+    const list = document.getElementById('evidence-list');
+    const serviceSelect = document.getElementById('evidence-service');
+    if(!list || !serviceSelect) return;
+    const activeWorkId = getActiveWork().id;
+    const selectedService = serviceSelect.value;
+    const workerSelect = document.getElementById('evidence-worker');
+    const selectedWorker = workerSelect.value;
+    const filterService = document.getElementById('evidence-filter-service');
+    const filterWorker = document.getElementById('evidence-filter-worker');
+    const filterServiceValue = filterService.value;
+    const filterWorkerValue = filterWorker.value;
+    const compareSelect = document.getElementById('evidence-compare');
+    const selectedComparison = compareSelect.value;
+    const serviceOptions = state.services.map(service => `<option value="${escapeHTML(service.desc)}">${escapeHTML(service.desc)}</option>`).join('');
+    serviceSelect.innerHTML = '<option value="outro">Outro serviço</option>' + serviceOptions;
+    if(state.services.some(service => service.desc === selectedService)) serviceSelect.value = selectedService;
+    workerSelect.innerHTML = '<option value="">Sem responsável</option>' +
+        state.workers.map(worker => `<option value="${escapeHTML(worker.id)}">${escapeHTML(worker.name)}</option>`).join('');
+    if(state.workers.some(worker => worker.id === selectedWorker)) workerSelect.value = selectedWorker;
+    filterService.innerHTML = '<option value="">Todos os serviços</option>' + serviceOptions;
+    if(state.services.some(service => service.desc === filterServiceValue)) filterService.value = filterServiceValue;
+    filterWorker.innerHTML = '<option value="">Todos os funcionários</option>' +
+        state.workers.map(worker => `<option value="${escapeHTML(worker.id)}">${escapeHTML(worker.name)}</option>`).join('');
+    if(state.workers.some(worker => worker.id === filterWorkerValue)) filterWorker.value = filterWorkerValue;
+    const comparableEntries = state.evidence.filter(entry => entry.service === serviceSelect.value);
+    compareSelect.innerHTML = '<option value="">Não comparar</option>' + comparableEntries
+        .map(entry => `<option value="${escapeHTML(entry.id)}">${escapeHTML(entry.title)} · ${formatDateForDisplay(entry.date)}</option>`)
+        .join('');
+    if(comparableEntries.some(entry => entry.id === selectedComparison)) compareSelect.value = selectedComparison;
+    if(!document.getElementById('evidence-date').value) {
+        document.getElementById('evidence-date').value = getLocalDateISO();
+    }
+
+    const filterFrom = document.getElementById('evidence-filter-from').value;
+    const filterTo = document.getElementById('evidence-filter-to').value;
+    if(filterFrom && filterTo && filterFrom > filterTo) {
+        list.innerHTML = '<p class="card p-3 text-xs text-red-600">A data inicial deve ser anterior à final.</p>';
+        return;
+    }
+    const entries = [...state.evidence]
+        .filter(entry => (!filterService.value || entry.service === filterService.value)
+            && (!filterWorker.value || entry.workerId === filterWorker.value)
+            && (!filterFrom || toDateISO(entry.date) >= filterFrom)
+            && (!filterTo || toDateISO(entry.date) <= filterTo))
+        .sort((a, b) => toDateISO(b.date).localeCompare(toDateISO(a.date)));
+    list.innerHTML = '';
+    if(entries.length === 0) {
+        list.innerHTML = '<p class="card p-4 text-center text-sm text-gray-400">Ainda não há registros visuais nesta obra.</p>';
+        return;
+    }
+
+    for(const entry of entries) {
+        const card = document.createElement('article');
+        card.className = 'card overflow-hidden';
+        const content = document.createElement('div');
+        content.className = 'p-3';
+        const heading = document.createElement('div');
+        heading.className = 'flex justify-between gap-2';
+        const text = document.createElement('div');
+        const title = document.createElement('h4');
+        title.className = 'font-bold text-sm';
+        title.textContent = entry.title;
+        const meta = document.createElement('p');
+        meta.className = 'text-[10px] text-teal-700';
+        const phaseLabels = { registro: 'Registro', antes: 'Antes', durante: 'Durante', depois: 'Depois' };
+        const workerName = state.workers.find(worker => worker.id === entry.workerId)?.name;
+        meta.textContent = `${entry.service || 'Outro serviço'} · ${phaseLabels[entry.phase] || 'Registro'} · ${formatDateForDisplay(entry.date)}${workerName ? ` · ${workerName}` : ''}`;
+        text.append(title, meta);
+        const removeButton = document.createElement('button');
+        removeButton.type = 'button';
+        removeButton.className = 'text-xs text-red-500 underline';
+        removeButton.textContent = 'Excluir';
+        removeButton.addEventListener('click', () => { void deleteEvidence(entry.id); });
+        heading.append(text, removeButton);
+        content.appendChild(heading);
+        if(entry.description) {
+            const description = document.createElement('p');
+            description.className = 'mt-2 whitespace-pre-wrap text-xs text-gray-600';
+            description.textContent = entry.description;
+            content.appendChild(description);
+        }
+
+        if(entry.path && supabaseClient && currentUser) {
+            const { data, error } = await supabaseClient.storage
+                .from(EVIDENCE_BUCKET)
+                .createSignedUrl(entry.path, 3600);
+            if(activeWorkId !== getActiveWork().id) return;
+            if(error) {
+                const errorText = document.createElement('p');
+                errorText.className = 'mt-2 text-xs text-red-600';
+                errorText.textContent = `Não foi possível carregar a mídia: ${error.message}`;
+                content.appendChild(errorText);
+            } else if(entry.comparisonId
+                && entry.mimeType && entry.mimeType.startsWith('image/')
+                && state.evidence.some(item => item.id === entry.comparisonId
+                    && item.path && item.mimeType && item.mimeType.startsWith('image/'))) {
+                const comparison = state.evidence.find(item => item.id === entry.comparisonId);
+                if(comparison) {
+                    const { data: previousData, error: previousError } = await supabaseClient.storage
+                        .from(EVIDENCE_BUCKET)
+                        .createSignedUrl(comparison.path, 300);
+                    if(activeWorkId !== getActiveWork().id) return;
+                    if(!previousError) {
+                        const comparisonGrid = document.createElement('div');
+                        comparisonGrid.className = 'grid grid-cols-2 gap-1 bg-gray-100';
+                        [
+                            { url: previousData.signedUrl, label: `Antes · ${comparison.title}` },
+                            { url: data.signedUrl, label: `Depois · ${entry.title}` }
+                        ].forEach((item) => {
+                            const figure = document.createElement('figure');
+                            const image = document.createElement('img');
+                            image.src = item.url;
+                            image.alt = item.label;
+                            image.loading = 'lazy';
+                            image.className = 'h-40 w-full object-contain';
+                            const caption = document.createElement('figcaption');
+                            caption.className = 'truncate px-1 pb-1 text-center text-[9px] text-gray-600';
+                            caption.textContent = item.label;
+                            figure.append(image, caption);
+                            comparisonGrid.appendChild(figure);
+                        });
+                        card.appendChild(comparisonGrid);
+                    } else {
+                        const errorText = document.createElement('p');
+                        errorText.className = 'mt-2 text-xs text-red-600';
+                        errorText.textContent = `Não foi possível carregar a comparação: ${previousError.message}`;
+                        content.appendChild(errorText);
+                        const image = document.createElement('img');
+                        image.src = data.signedUrl;
+                        image.alt = entry.title;
+                        image.loading = 'lazy';
+                        image.className = 'w-full max-h-80 object-contain bg-gray-100';
+                        card.appendChild(image);
+                    }
+                }
+            } else if(entry.mimeType && entry.mimeType.startsWith('video/')) {
+                const video = document.createElement('video');
+                video.src = data.signedUrl;
+                video.controls = true;
+                video.preload = 'metadata';
+                video.className = 'w-full max-h-80 bg-black';
+                card.appendChild(video);
+            } else {
+                const image = document.createElement('img');
+                image.src = data.signedUrl;
+                image.alt = entry.title;
+                image.loading = 'lazy';
+                image.className = 'w-full max-h-80 object-contain bg-gray-100';
+                card.appendChild(image);
+            }
+        } else {
+            const mediaNote = document.createElement('p');
+            mediaNote.className = 'mt-2 text-xs text-gray-400';
+            mediaNote.textContent = 'Entre na conta para visualizar a mídia privada.';
+            content.appendChild(mediaNote);
+        }
+        card.appendChild(content);
+        list.appendChild(card);
+    }
+};
+
+document.getElementById('form-add-evidence').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const file = document.getElementById('evidence-file').files[0];
+    const status = document.getElementById('evidence-status');
+    const button = document.getElementById('btn-save-evidence');
+    let uploadedPath = '';
+    let evidenceId = '';
+    try {
+        const mimeType = getEvidenceMimeType(file);
+        if(!supabaseClient || !currentUser) throw new Error('Entre na conta Supabase para armazenar fotos e vídeos com segurança.');
+        const title = document.getElementById('evidence-title').value.trim();
+        const date = document.getElementById('evidence-date').value;
+        if(!title || !isValidDateISO(date)) throw new Error('Informe um título e uma data válida do serviço.');
+        button.disabled = true;
+        status.textContent = 'Enviando mídia para o armazenamento privado...';
+        evidenceId = getID();
+        const extension = file.name.split('.').pop().toLowerCase();
+        uploadedPath = `${currentUser.id}/${getActiveWork().id}/${evidenceId}/evidencia.${extension}`;
+        const { error: uploadError } = await supabaseClient.storage
+            .from(EVIDENCE_BUCKET)
+            .upload(uploadedPath, file, { contentType: mimeType, upsert: false });
+        if(uploadError) throw uploadError;
+
+        state.evidence.unshift({
+            id: evidenceId,
+            title,
+            service: document.getElementById('evidence-service').value,
+            workerId: document.getElementById('evidence-worker').value,
+            phase: document.getElementById('evidence-phase').value,
+            comparisonId: document.getElementById('evidence-compare').value,
+            description: document.getElementById('evidence-description').value.trim(),
+            date,
+            path: uploadedPath,
+            mimeType,
+            fileName: file.name,
+            createdAt: new Date().toISOString()
+        });
+        await saveDataAndWait();
+        event.target.reset();
+        document.getElementById('evidence-date').value = getLocalDateISO();
+        status.textContent = 'Registro salvo.';
+        if(!document.getElementById('view-evolucao').classList.contains('hidden')) renderEvidence();
+    } catch(error) {
+        if(evidenceId) state.evidence = state.evidence.filter(item => item.id !== evidenceId);
+        if(evidenceId) persistLocalData();
+        if(uploadedPath) {
+            try {
+                const { error: cleanupError } = await supabaseClient.storage.from(EVIDENCE_BUCKET).remove([uploadedPath]);
+                if(cleanupError) throw cleanupError;
+            } catch(cleanupError) {
+                console.error('Não foi possível remover uma mídia não salva:', cleanupError);
+            }
+        }
+        console.error('Falha ao salvar registro visual:', error);
+        status.textContent = `Não foi possível salvar: ${error.message || 'erro desconhecido'}.`;
+        status.classList.add('text-red-600');
+    } finally {
+        button.disabled = false;
+    }
+});
+
+document.getElementById('evidence-service').addEventListener('change', () => { void renderEvidence(); });
+['evidence-filter-service', 'evidence-filter-worker', 'evidence-filter-from', 'evidence-filter-to']
+    .forEach(id => document.getElementById(id).addEventListener('change', () => { void renderEvidence(); }));
+
+window.deleteEvidence = async (id) => {
+    const entry = state.evidence.find(item => item.id === id);
+    if(!entry || !confirm('Excluir este registro visual e seu arquivo?')) return;
+    if(entry.path && (!supabaseClient || !currentUser)) return alert('Entre na conta para excluir a mídia privada.');
+    const original = state.evidence;
+    state.evidence = state.evidence
+        .filter(item => item.id !== id)
+        .map(item => item.comparisonId === id ? { ...item, comparisonId: '' } : item);
+    try {
+        if(supabaseClient && currentUser) await saveDataAndWait();
+        else saveData();
+    } catch(error) {
+        state.evidence = original;
+        persistLocalData();
+        if(!document.getElementById('view-evolucao').classList.contains('hidden')) renderEvidence();
+        return alert(`Não foi possível excluir o registro: ${error.message || 'erro desconhecido'}.`);
+    }
+    if(entry.path) {
+        try {
+            await removeEvidenceFiles([entry.path]);
+        } catch(error) {
+            console.error('O registro foi removido, mas o arquivo não pôde ser excluído:', error);
+            alert(`O registro foi removido, mas o arquivo ficou no Storage: ${error.message || 'erro desconhecido'}.`);
+        }
+    }
+    if(!document.getElementById('view-evolucao').classList.contains('hidden')) renderEvidence();
 };
 
 const setReceiptMessage = (message, isError = false) => {
@@ -1590,7 +2129,7 @@ document.getElementById('form-add-proof').addEventListener('submit', async (even
         uploadedPath = `${currentUser.id}/${getActiveWork().id}/${transactionId}/comprovante.${extension}`;
         const { error: uploadError } = await supabaseClient
             .storage
-            .from('payment-proofs')
+            .from(PAYMENT_BUCKET)
             .upload(uploadedPath, file, { contentType: mimeType, upsert: false });
         if(uploadError) throw uploadError;
 
@@ -1601,6 +2140,7 @@ document.getElementById('form-add-proof').addEventListener('submit', async (even
             val: value,
             date: timestamp.toLocaleDateString('pt-BR'),
             timestamp: timestamp.toISOString(),
+            category: type === 'in' ? 'recebimentos' : 'outros',
             transferredFrom: document.getElementById('proof-from').value.trim(),
             transferredTo: document.getElementById('proof-to').value.trim(),
             proofPath: uploadedPath
@@ -1608,6 +2148,7 @@ document.getElementById('form-add-proof').addEventListener('submit', async (even
         await saveDataAndWait();
 
         renderFinancials();
+        renderReports();
         event.target.reset();
         resetReceiptReview();
         document.getElementById('btn-read-proof').disabled = true;
@@ -1620,7 +2161,7 @@ document.getElementById('form-add-proof').addEventListener('submit', async (even
         let cleanupMessage = '';
         if(uploadedPath) {
             try {
-                const { error: cleanupError } = await supabaseClient.storage.from('payment-proofs').remove([uploadedPath]);
+                const { error: cleanupError } = await supabaseClient.storage.from(PAYMENT_BUCKET).remove([uploadedPath]);
                 if(cleanupError) throw cleanupError;
             } catch(cleanupError) {
                 console.error('Não foi possível remover um upload incompleto:', cleanupError);
@@ -1647,7 +2188,7 @@ window.viewFinProof = async (index) => {
     try {
         const { data, error } = await supabaseClient
             .storage
-            .from('payment-proofs')
+            .from(PAYMENT_BUCKET)
             .createSignedUrl(transaction.proofPath, 60);
         if(error) throw error;
         proofWindow.location.replace(data.signedUrl);
@@ -1663,6 +2204,7 @@ document.getElementById('form-add-fin').addEventListener('submit', (e) => {
     const type = document.getElementById('fin-type').value;
     const desc = document.getElementById('fin-desc').value.trim();
     const val = parseFloat(document.getElementById('fin-val').value);
+    const category = document.getElementById('fin-category').value;
 
     if(!desc || (type !== 'in' && type !== 'out') || !Number.isFinite(val) || val <= 0) {
         return alert('Informe tipo, descrição e valor válido maior que zero.');
@@ -1670,11 +2212,16 @@ document.getElementById('form-add-fin').addEventListener('submit', (e) => {
     
     state.financials.unshift({
         id: getID(),
-        type, desc, val,
-        date: new Date().toLocaleDateString('pt-BR')
+        type,
+        desc,
+        val,
+        category,
+        date: getLocalDateISO(),
+        timestamp: new Date().toISOString()
     });
     saveData();
     renderFinancials();
+    renderReports();
     document.getElementById('fin-desc').value = '';
     document.getElementById('fin-val').value = '';
 });
@@ -1709,6 +2256,9 @@ window.deleteFin = async (idx) => {
                 alert(`O lançamento foi excluído, mas o arquivo não pôde ser removido: ${error.message || 'erro desconhecido'}.`);
             }
         }
+        renderWorkers();
+        renderRentals();
+        renderReports();
         renderFinancials();
     }
 };
@@ -1718,31 +2268,33 @@ const renderWorkers = () => {
     container.innerHTML = '';
 
     state.workers.forEach(w => {
-        const days = state.workLogs.filter(l => l.workerId === w.id).length;
-        const totalDue = days * w.rate;
+        const totals = getWorkerTotals(w);
         const vales = state.vales.filter(v => v.workerId === w.id);
-        const totalVales = vales.reduce((acc, v) => acc + v.value, 0);
-        const toPay = totalDue - totalVales;
+        const toPay = totals.due;
 
         const card = document.createElement('div');
         card.className = 'bg-white border rounded p-3 shadow-sm';
         card.innerHTML = `
             <div class="flex justify-between items-center mb-2">
-                <h4 class="font-bold text-gray-800">${w.name}</h4>
+                <h4 class="font-bold text-gray-800">${escapeHTML(w.name)}</h4>
                 <div class="flex items-center space-x-2">
-                    <span class="text-xs bg-orange-100 text-orange-800 px-2 py-1 rounded">Diária: ${formatMoney(w.rate)}</span>
+                    <span class="text-xs bg-orange-100 text-orange-800 px-2 py-1 rounded">Diária: ${formatMoney(Number(w.rate) || 0)}</span>
                     <button onclick="deleteWorker('${w.id}')" class="text-red-300 hover:text-red-500 text-xs">🗑️</button>
                 </div>
             </div>
             
             <div class="bg-gray-50 p-2 rounded text-sm mb-2 space-y-1 border border-gray-100">
                 <div class="flex justify-between text-gray-600">
-                    <span>🗓️ Bruto (${days} dias)</span>
-                    <span class="font-medium">${formatMoney(totalDue)}</span>
+                    <span>🗓️ Bruto (${totals.days} dias)</span>
+                    <span class="font-medium">${formatMoney(totals.gross)}</span>
                 </div>
                 <div class="flex justify-between text-red-500">
                     <span>💸 Vales/Adiant.</span>
-                    <span>- ${formatMoney(totalVales)}</span>
+                    <span>- ${formatMoney(totals.advances)}</span>
+                </div>
+                <div class="flex justify-between text-blue-600">
+                    <span>✅ Já pago</span>
+                    <span>- ${formatMoney(totals.paid)}</span>
                 </div>
                 <div class="flex justify-between border-t border-gray-200 pt-1 mt-1">
                     <span class="font-bold text-gray-800">Líquido a Pagar</span>
@@ -1757,6 +2309,9 @@ const renderWorkers = () => {
                 <button onclick="addVale('${w.id}')" class="flex-grow bg-red-100 text-red-600 border border-red-200 py-2 rounded text-xs font-bold hover:bg-red-200 flex items-center justify-center">
                     - Dar Vale
                 </button>
+                <button onclick="prepareWorkerPayment('${w.id}')" class="flex-grow bg-green-100 text-green-700 border border-green-200 py-2 rounded text-xs font-bold">
+                    Pagar
+                </button>
             </div>
 
             <details class="mt-1 border-t pt-1">
@@ -1765,13 +2320,13 @@ const renderWorkers = () => {
                     <div>
                         <strong class="block text-gray-600 mb-1">Dias:</strong>
                         <ul class="text-gray-500 space-y-1">
-                            ${state.workLogs.filter(l => l.workerId === w.id).map(l => `<li>• ${l.date}</li>`).join('') || '<li>Nenhum</li>'}
+                            ${state.workLogs.filter(l => l.workerId === w.id).map(l => `<li>• ${escapeHTML(formatDateForDisplay(l.workDate || l.date))}</li>`).join('') || '<li>Nenhum</li>'}
                         </ul>
                     </div>
                     <div>
                         <strong class="block text-red-500 mb-1">Vales:</strong>
                         <ul class="text-gray-500 space-y-1">
-                            ${vales.map(v => `<li>• ${formatMoney(v.value)} <span class="text-[9px] text-gray-400">(${v.desc})</span></li>`).join('') || '<li>Nenhum</li>'}
+                            ${vales.map(v => `<li>• ${formatMoney(Number(v.value) || 0)} <span class="text-[9px] text-gray-400">(${escapeHTML(v.desc)})</span></li>`).join('') || '<li>Nenhum</li>'}
                         </ul>
                     </div>
                 </div>
@@ -1779,7 +2334,273 @@ const renderWorkers = () => {
         `;
         container.appendChild(card);
     });
+    refreshPaymentEntities();
 };
+
+const refreshPaymentEntities = (preferredId = '') => {
+    const type = document.getElementById('payment-entity-type').value;
+    const select = document.getElementById('payment-entity');
+    const records = type === 'worker'
+        ? state.workers.map(worker => ({ id: worker.id, label: worker.name }))
+        : state.rentals.map(rental => ({
+            id: rental.id,
+            label: `${rental.equipment}${rental.returnedDate ? ' (devolvido)' : ''}`
+        }));
+    select.innerHTML = records.map(item => `<option value="${escapeHTML(item.id)}">${escapeHTML(item.label)}</option>`).join('');
+    if(preferredId && records.some(item => item.id === preferredId)) select.value = preferredId;
+    updatePaymentAmountSuggestion();
+};
+
+const updatePaymentAmountSuggestion = () => {
+    const type = document.getElementById('payment-entity-type').value;
+    const id = document.getElementById('payment-entity').value;
+    const amountInput = document.getElementById('linked-payment-amount');
+    amountInput.removeAttribute('max');
+    if(type !== 'worker') {
+        amountInput.value = '';
+        return;
+    }
+    const worker = state.workers.find(item => item.id === id);
+    if(!worker) {
+        amountInput.value = '';
+        return;
+    }
+    const due = Math.max(0, getWorkerTotals(worker).due);
+    amountInput.value = due ? due.toFixed(2) : '';
+    amountInput.max = due.toFixed(2);
+};
+
+window.prepareWorkerPayment = (workerId) => {
+    document.getElementById('payment-entity-type').value = 'worker';
+    refreshPaymentEntities(workerId);
+    document.getElementById('linked-payment-amount').focus();
+    document.getElementById('form-linked-payment').scrollIntoView({ behavior: 'smooth', block: 'center' });
+};
+
+document.getElementById('payment-entity-type').addEventListener('change', () => refreshPaymentEntities());
+document.getElementById('payment-entity').addEventListener('change', updatePaymentAmountSuggestion);
+
+const renderRentals = () => {
+    const container = document.getElementById('rentals-list');
+    const startInput = document.getElementById('rental-start');
+    const dueInput = document.getElementById('rental-due');
+    const paymentDateInput = document.getElementById('linked-payment-date');
+    if(!startInput.value) startInput.value = getLocalDateISO();
+    if(!dueInput.value) dueInput.value = getLocalDateISO(new Date(Date.now() + 86400000));
+    if(!paymentDateInput.value) paymentDateInput.value = getLocalDateISO();
+    container.innerHTML = '';
+    if(state.rentals.length === 0) {
+        container.innerHTML = '<p class="text-center text-xs text-gray-400">Nenhum equipamento alugado nesta obra.</p>';
+        refreshPaymentEntities();
+        return;
+    }
+
+    state.rentals.slice().sort((a, b) => b.startDate.localeCompare(a.startDate)).forEach((rental) => {
+        const totals = getRentalTotals(rental);
+        const overdue = !rental.returnedDate && rental.expectedReturnDate < getLocalDateISO();
+        const card = document.createElement('article');
+        card.className = 'rounded border bg-white p-3';
+        const header = document.createElement('div');
+        header.className = 'flex justify-between gap-2';
+        const info = document.createElement('div');
+        const title = document.createElement('h4');
+        title.className = 'font-bold text-sm';
+        title.textContent = rental.equipment;
+        const supplier = document.createElement('p');
+        supplier.className = 'text-[10px] text-gray-500';
+        supplier.textContent = `${rental.supplier}${rental.contact ? ` · ${rental.contact}` : ''}`;
+        info.append(title, supplier);
+        const status = document.createElement('span');
+        status.className = `h-fit rounded px-2 py-1 text-[10px] font-bold ${rental.returnedDate ? 'bg-gray-100 text-gray-600' : overdue ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-700'}`;
+        status.textContent = rental.returnedDate ? `Devolvido ${formatDateForDisplay(rental.returnedDate)}` : overdue ? 'Devolução atrasada' : 'Em uso';
+        header.append(info, status);
+        const dates = document.createElement('p');
+        dates.className = 'mt-2 text-[10px] text-gray-600';
+        dates.textContent = `Retirada ${formatDateForDisplay(rental.startDate)} · Prevista ${formatDateForDisplay(rental.expectedReturnDate)}${rental.returnedDate ? ` · Real ${formatDateForDisplay(rental.returnedDate)}` : ''}`;
+        const values = document.createElement('div');
+        values.className = 'mt-2 grid grid-cols-2 gap-2 rounded bg-gray-50 p-2 text-xs';
+        values.innerHTML = `<span>Diária: <strong>${formatMoney(Number(rental.dailyRate) || 0)}</strong></span><span>${totals.days} diária(s): <strong>${formatMoney(totals.accrued)}</strong></span><span>Caução: ${formatMoney(Number(rental.deposit) || 0)}</span><span>Pago: <strong>${formatMoney(totals.paid)}</strong></span>`;
+        const actions = document.createElement('div');
+        actions.className = 'mt-2 flex justify-end gap-3 text-xs';
+        if(!rental.returnedDate) {
+            const returnButton = document.createElement('button');
+            returnButton.type = 'button';
+            returnButton.className = 'text-amber-700 underline';
+            returnButton.textContent = 'Registrar devolução';
+            returnButton.addEventListener('click', () => { void returnRental(rental.id); });
+            actions.appendChild(returnButton);
+        }
+        const payButton = document.createElement('button');
+        payButton.type = 'button';
+        payButton.className = 'text-green-700 underline';
+        payButton.textContent = 'Registrar pagamento';
+        payButton.addEventListener('click', () => prepareRentalPayment(rental.id));
+        actions.appendChild(payButton);
+        const deleteButton = document.createElement('button');
+        deleteButton.type = 'button';
+        deleteButton.className = 'text-red-500 underline';
+        deleteButton.textContent = 'Excluir';
+        deleteButton.addEventListener('click', () => { void deleteRental(rental.id); });
+        actions.appendChild(deleteButton);
+        card.append(header, dates, values, actions);
+        container.appendChild(card);
+    });
+    refreshPaymentEntities();
+};
+
+window.prepareRentalPayment = (rentalId) => {
+    document.getElementById('payment-entity-type').value = 'rental';
+    refreshPaymentEntities(rentalId);
+    document.getElementById('linked-payment-amount').value = '';
+    document.getElementById('linked-payment-amount').focus();
+    document.getElementById('form-linked-payment').scrollIntoView({ behavior: 'smooth', block: 'center' });
+};
+
+window.returnRental = async (rentalId) => {
+    const rental = state.rentals.find(item => item.id === rentalId);
+    if(!rental || rental.returnedDate) return;
+    const returnDate = prompt('Data da devolução (AAAA-MM-DD):', getLocalDateISO());
+    if(!returnDate) return;
+    if(!isValidDateISO(returnDate) || returnDate < rental.startDate) {
+        return alert('Informe uma data válida igual ou posterior à retirada.');
+    }
+    rental.returnedDate = returnDate;
+    saveData();
+    renderRentals();
+    renderReports();
+};
+
+window.deleteRental = async (rentalId) => {
+    const rental = state.rentals.find(item => item.id === rentalId);
+    if(!rental || !confirm('Excluir esta locação? Os pagamentos já lançados continuarão no fluxo de caixa.')) return;
+    state.financials = state.financials.map(item => item.rentalId === rentalId
+        ? { ...item, rentalId: undefined }
+        : item);
+    state.rentals = state.rentals.filter(item => item.id !== rentalId);
+    saveData();
+    renderFinancials();
+    renderRentals();
+    renderReports();
+};
+
+document.getElementById('form-add-rental').addEventListener('submit', (event) => {
+    event.preventDefault();
+    const equipment = document.getElementById('rental-equipment').value.trim();
+    const supplier = document.getElementById('rental-supplier').value.trim();
+    const contact = document.getElementById('rental-contact').value.trim();
+    const startDate = document.getElementById('rental-start').value;
+    const expectedReturnDate = document.getElementById('rental-due').value;
+    const dailyRate = Number(document.getElementById('rental-rate').value);
+    const deposit = Number(document.getElementById('rental-deposit').value) || 0;
+    if(!equipment || !supplier || !isValidDateISO(startDate) || !isValidDateISO(expectedReturnDate)
+        || expectedReturnDate < startDate || !Number.isFinite(dailyRate) || dailyRate <= 0
+        || !Number.isFinite(deposit) || deposit < 0) {
+        return alert('Confira equipamento, fornecedor, datas, diária e caução.');
+    }
+    state.rentals.push({
+        id: getID(),
+        equipment,
+        supplier,
+        contact,
+        startDate,
+        expectedReturnDate,
+        dailyRate,
+        deposit,
+        returnedDate: ''
+    });
+    saveData();
+    event.target.reset();
+    document.getElementById('rental-start').value = getLocalDateISO();
+    document.getElementById('rental-due').value = getLocalDateISO(new Date(Date.now() + 86400000));
+    renderRentals();
+    renderReports();
+});
+
+document.getElementById('form-linked-payment').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const type = document.getElementById('payment-entity-type').value;
+    const entityId = document.getElementById('payment-entity').value;
+    const amount = Number(document.getElementById('linked-payment-amount').value);
+    const date = document.getElementById('linked-payment-date').value;
+    const paymentMethod = document.getElementById('linked-payment-method').value;
+    const file = document.getElementById('linked-payment-file').files[0];
+    const button = document.getElementById('btn-linked-payment');
+    let uploadedPath = '';
+    let transactionId = '';
+    let transaction;
+
+    try {
+        if(!Number.isFinite(amount) || amount <= 0 || !isValidDateISO(date)) throw new Error('Informe um valor e uma data válidos.');
+        let desc;
+        if(type === 'worker') {
+            const worker = state.workers.find(item => item.id === entityId);
+            if(!worker) throw new Error('Selecione um funcionário válido.');
+            const balance = getWorkerTotals(worker).due;
+            if(balance <= 0 || amount > balance + 0.00001) {
+                throw new Error(`O pagamento não pode ultrapassar o saldo devido de ${formatMoney(Math.max(0, balance))}.`);
+            }
+            desc = `Pagamento funcionário - ${worker.name}`;
+        } else if(type === 'rental') {
+            const rental = state.rentals.find(item => item.id === entityId);
+            if(!rental) throw new Error('Selecione uma locação válida.');
+            desc = `Pagamento locação - ${rental.equipment}`;
+        } else {
+            throw new Error('Selecione funcionário ou locação.');
+        }
+
+        if(file && (!supabaseClient || !currentUser)) throw new Error('Entre na conta Supabase para armazenar o comprovante.');
+        button.disabled = true;
+        transactionId = getID();
+        if(file) {
+            const mimeType = getReceiptMimeType(file);
+            const extension = mimeType === 'application/pdf'
+                ? 'pdf'
+                : mimeType === 'image/png' ? 'png' : mimeType === 'image/webp' ? 'webp' : 'jpg';
+            uploadedPath = `${currentUser.id}/${getActiveWork().id}/${transactionId}/comprovante.${extension}`;
+            const { error } = await supabaseClient.storage.from(PAYMENT_BUCKET)
+                .upload(uploadedPath, file, { contentType: mimeType, upsert: false });
+            if(error) throw error;
+        }
+
+        transaction = {
+            id: transactionId,
+            type: 'out',
+            desc,
+            val: amount,
+            date,
+            timestamp: new Date(`${date}T12:00:00`).toISOString(),
+            category: type === 'worker' ? 'pagamento-funcionario' : 'locacao',
+            paymentMethod,
+            ...(type === 'worker' ? { workerId: entityId } : { rentalId: entityId }),
+            ...(uploadedPath ? { proofPath: uploadedPath } : {})
+        };
+        state.financials.unshift(transaction);
+        if(supabaseClient && currentUser) await saveDataAndWait();
+        else saveData();
+        event.target.reset();
+        document.getElementById('linked-payment-date').value = getLocalDateISO();
+        renderFinancials();
+        renderWorkers();
+        renderRentals();
+        renderReports();
+        alert('Pagamento registrado no fluxo de caixa.');
+    } catch(error) {
+        if(transactionId && transaction) state.financials = state.financials.filter(item => item.id !== transactionId);
+        if(transactionId && transaction) persistLocalData();
+        if(uploadedPath) {
+            try {
+                const { error: cleanupError } = await supabaseClient.storage.from(PAYMENT_BUCKET).remove([uploadedPath]);
+                if(cleanupError) throw cleanupError;
+            } catch(cleanupError) {
+                console.error('Não foi possível remover um comprovante não salvo:', cleanupError);
+            }
+        }
+        console.error('Falha ao registrar pagamento:', error);
+        alert(`Não foi possível registrar o pagamento: ${error.message || 'erro desconhecido'}.`);
+    } finally {
+        button.disabled = false;
+    }
+});
 
 document.getElementById('form-add-worker').addEventListener('submit', (e) => {
     e.preventDefault();
@@ -1793,15 +2614,18 @@ document.getElementById('form-add-worker').addEventListener('submit', (e) => {
     state.workers.push({ id: getID(), name, rate });
     saveData();
     renderWorkers();
+    renderReports();
+    if(!document.getElementById('view-evolucao').classList.contains('hidden')) renderEvidence();
     e.target.reset();
 });
 
 window.addWorkDay = (workerId) => {
-    const today = new Date().toLocaleDateString('pt-BR');
-    if(confirm(`Confirmar dia de trabalho para hoje (${today})?`)) {
-        state.workLogs.push({ id: getID(), workerId, date: today });
+    const today = getLocalDateISO();
+    if(confirm(`Confirmar dia de trabalho para hoje (${formatDateForDisplay(today)})?`)) {
+        state.workLogs.push({ id: getID(), workerId, workDate: today, date: today });
         saveData();
         renderWorkers();
+        renderReports();
     }
 };
 
@@ -1819,19 +2643,29 @@ window.addVale = (workerId) => {
         workerId,
         value: val,
         desc,
-        date: new Date().toLocaleDateString('pt-BR')
+        date: getLocalDateISO()
     });
     saveData();
     renderWorkers();
+    renderReports();
 };
 
 window.deleteWorker = (id) => {
-    if(confirm('Remover este trabalhador e TODO o histórico (dias e vales)?')) {
+    if(confirm('Remover este funcionário? Dias e vales serão apagados; registros visuais e despesas já pagas serão mantidos sem vínculo.')) {
         state.workers = state.workers.filter(w => w.id !== id);
         state.workLogs = state.workLogs.filter(l => l.workerId !== id);
         state.vales = state.vales.filter(v => v.workerId !== id);
+        state.financials = state.financials.map(item => item.workerId === id
+            ? { ...item, workerId: undefined }
+            : item);
+        state.evidence = state.evidence.map(item => item.workerId === id
+            ? { ...item, workerId: undefined }
+            : item);
         saveData();
         renderWorkers();
+        renderFinancials();
+        renderReports();
+        if(!document.getElementById('view-evolucao').classList.contains('hidden')) renderEvidence();
     }
 };
 

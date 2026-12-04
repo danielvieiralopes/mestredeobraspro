@@ -38,3 +38,37 @@ body {
 .view-section {
     min-height: 50vh;
 }
+
+@media print {
+    body {
+        padding: 0;
+        background: #fff;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+    }
+
+    header,
+    #auth-gate,
+    #sync-status,
+    #work-panel,
+    nav,
+    #view-orcamento,
+    #view-historico,
+    #view-evolucao,
+    #view-gestao,
+    #view-relatorios > .card:first-child {
+        display: none !important;
+    }
+
+    #app-shell,
+    main,
+    #view-relatorios {
+        display: block !important;
+        max-width: none;
+        padding: 0;
+    }
+
+    #view-relatorios {
+        min-height: 0;
+    }
+}

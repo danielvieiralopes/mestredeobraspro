@@ -24,6 +24,12 @@ O sistema foi projetado para ser Mobile First (focado no uso pelo celular) e fun
 
 👷 Gestão de Equipe: Controle de diárias trabalhadas e gerenciamento de vales/adiantamentos para cálculo automático de pagamentos.
 
+📸 Diário visual: Fotos e vídeos por serviço, etapa e data, com comparação de imagens e armazenamento privado. Vídeos até 50 MB.
+
+📊 Relatórios: Resumo financeiro e de pagamentos da equipe por período, impressão em PDF e exportação CSV.
+
+🛠 Locações: Registre equipamentos, fornecedor, período, diária, caução, devolução e pagamentos vinculados ao caixa.
+
 🛠 Tecnologias Utilizadas
 
 HTML5 & CSS3: Estrutura e estilização.
@@ -45,10 +51,12 @@ Projeto PEX – 2025
 O app continua funcionando localmente quando o Supabase não está configurado. Para ativar login Google e salvar os dados na nuvem:
 
 1. Crie um projeto no [Supabase](https://supabase.com/) e habilite o provedor Google em **Authentication → Providers**. Configure também as credenciais OAuth do Google e as URLs de redirecionamento autorizadas em **Authentication → URL Configuration** (incluindo a URL local de desenvolvimento e a URL publicada).
-2. No **SQL Editor** do Supabase, execute o conteúdo de `supabase-schema.sql`. O script cria a tabela e o bucket privado dos comprovantes, com políticas para que cada usuário só acesse os próprios dados e arquivos. Se já executou uma versão anterior do script, execute-o novamente para criar o bucket e as políticas do Storage.
+2. No **SQL Editor** do Supabase, execute o conteúdo atualizado de `supabase-schema.sql`. O script cria a tabela e os buckets privados de comprovantes e evidências da obra, com políticas para que cada usuário só acesse os próprios dados e arquivos. Se já executou uma versão anterior, execute-o novamente para atualizar os buckets e criar as políticas de evidências.
 3. Copie a URL do projeto e a chave **publishable** (ou `anon` legada; nunca use `service_role`/`secret`) para `url` e `anonKey` em `supabase-config.js`.
 4. Para desenvolvimento local, execute `python -m http.server 8000` na pasta do projeto e abra `http://localhost:8000`. Inclua `http://localhost:8000/**` na lista de URLs de redirecionamento do Supabase. Em produção, publique em HTTPS e autorize também a URL publicada; o fluxo OAuth não funciona corretamente abrindo `index.html` diretamente como arquivo.
 
-Após o login, os serviços, orçamentos, fluxo de caixa, equipe, logo, preferências e rascunho são sincronizados por conta. O estado local existente é usado como ponto inicial quando a conta ainda não tem dados salvos. A leitura dos comprovantes é feita no navegador; confira e corrija os campos reconhecidos antes de salvar. O arquivo só é enviado ao bucket privado do Supabase quando o lançamento é confirmado.
+Após o login, serviços, orçamentos, fluxo de caixa, equipe, locações, evidências, logo, preferências e rascunho são sincronizados por conta. O estado local existente é usado como ponto inicial quando a conta ainda não tem dados salvos. A leitura dos comprovantes é feita no navegador; confira e corrija os campos reconhecidos antes de salvar. Fotos, vídeos e comprovantes ficam em buckets privados do Supabase; o diário visual aceita JPG, PNG, WebP, MP4, MOV e WebM até 50 MB por arquivo.
+
+Pagamentos registrados para funcionários e locações criam uma única saída vinculada no fluxo de caixa. O saldo dos funcionários é calculado como diárias trabalhadas menos vales e pagamentos registrados. A estimativa de locação usa a diferença entre as datas, com mínimo de uma diária; o valor pago é exibido separadamente.
 
 O catálogo de serviços e as preferências da empresa são compartilhados entre as obras. Os registros antigos são migrados automaticamente para uma obra chamada **Obra atual**; não é necessário alterar a tabela do Supabase para usar o gerenciamento por obra.

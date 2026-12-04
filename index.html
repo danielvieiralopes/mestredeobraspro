@@ -170,6 +170,93 @@
             <div id="saved-budgets-list" class="space-y-3"></div>
         </section>
 
+        <section id="view-evolucao" class="view-section fade-in hidden space-y-4">
+            <div class="card p-4 border-l-4 border-teal-500">
+                <h2 class="text-lg font-bold text-gray-800">📸 Diário visual da obra</h2>
+                <p class="text-xs text-gray-500 mt-1">Registre fotos e vídeos com serviço, data e descrição. Os arquivos ficam privados no Supabase.</p>
+                <form id="form-add-evidence" class="mt-4 space-y-3">
+                    <label class="block text-xs font-bold text-gray-600">
+                        Serviço
+                        <select id="evidence-service" class="mt-1 w-full border rounded p-2 text-sm bg-white" required></select>
+                    </label>
+                    <label class="block text-xs font-bold text-gray-600">
+                        Funcionário responsável (opcional)
+                        <select id="evidence-worker" class="mt-1 w-full border rounded p-2 text-sm bg-white"></select>
+                    </label>
+                    <div class="grid grid-cols-2 gap-2">
+                        <label class="block text-xs font-bold text-gray-600">
+                            Etapa
+                            <select id="evidence-phase" class="mt-1 w-full border rounded p-2 text-sm bg-white">
+                                <option value="registro">Registro</option>
+                                <option value="antes">Antes</option>
+                                <option value="durante">Durante</option>
+                                <option value="depois">Depois</option>
+                            </select>
+                        </label>
+                        <label class="block text-xs font-bold text-gray-600">
+                            Comparar com
+                            <select id="evidence-compare" class="mt-1 w-full border rounded p-2 text-sm bg-white">
+                                <option value="">Não comparar</option>
+                            </select>
+                        </label>
+                    </div>
+                    <div class="grid grid-cols-2 gap-2">
+                        <label class="block text-xs font-bold text-gray-600">
+                            Data
+                            <input id="evidence-date" type="date" class="mt-1 w-full border rounded p-2 text-sm" required>
+                        </label>
+                        <label class="block text-xs font-bold text-gray-600">
+                            Título
+                            <input id="evidence-title" type="text" maxlength="100" class="mt-1 w-full border rounded p-2 text-sm" placeholder="Ex.: Parede finalizada" required>
+                        </label>
+                    </div>
+                    <label class="block text-xs font-bold text-gray-600">
+                        Descrição (opcional)
+                        <textarea id="evidence-description" rows="2" maxlength="500" class="mt-1 w-full border rounded p-2 text-sm" placeholder="Detalhes do serviço realizado"></textarea>
+                    </label>
+                    <label class="block text-xs font-bold text-gray-600">
+                        Foto ou vídeo (máximo 50 MB)
+                        <input id="evidence-file" type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/quicktime,video/webm,.jpg,.jpeg,.png,.webp,.mp4,.mov,.webm" class="mt-1 w-full text-xs" required>
+                    </label>
+                    <p id="evidence-status" role="status" aria-live="polite" class="text-xs text-gray-500"></p>
+                    <button id="btn-save-evidence" type="submit" class="w-full bg-teal-600 text-white rounded py-2 font-bold text-sm">Salvar registro</button>
+                </form>
+            </div>
+            <div>
+                <h3 class="font-bold text-gray-700 mb-2">Linha do tempo</h3>
+                <div class="card mb-3 grid grid-cols-2 gap-2 p-3">
+                    <label class="text-[10px] font-bold text-gray-600">Serviço
+                        <select id="evidence-filter-service" class="mt-1 w-full border rounded p-2 text-xs"><option value="">Todos</option></select>
+                    </label>
+                    <label class="text-[10px] font-bold text-gray-600">Funcionário
+                        <select id="evidence-filter-worker" class="mt-1 w-full border rounded p-2 text-xs"><option value="">Todos</option></select>
+                    </label>
+                    <label class="text-[10px] font-bold text-gray-600">De
+                        <input id="evidence-filter-from" type="date" class="mt-1 w-full border rounded p-2 text-xs">
+                    </label>
+                    <label class="text-[10px] font-bold text-gray-600">Até
+                        <input id="evidence-filter-to" type="date" class="mt-1 w-full border rounded p-2 text-xs">
+                    </label>
+                </div>
+                <div id="evidence-list" class="space-y-3"></div>
+            </div>
+        </section>
+
+        <section id="view-relatorios" class="view-section fade-in hidden space-y-4">
+            <div class="card p-4 border-l-4 border-violet-500">
+                <div class="flex justify-between items-center gap-2">
+                    <h2 class="text-lg font-bold text-gray-800">📊 Relatórios da obra</h2>
+                    <button type="button" onclick="window.print()" class="shrink-0 rounded bg-violet-100 px-3 py-2 text-xs font-bold text-violet-700">Imprimir / PDF</button>
+                </div>
+                <div class="mt-3 grid grid-cols-2 gap-2">
+                    <label class="text-xs font-bold text-gray-600">De<input id="report-from" type="date" class="mt-1 w-full border rounded p-2 text-sm"></label>
+                    <label class="text-xs font-bold text-gray-600">Até<input id="report-to" type="date" class="mt-1 w-full border rounded p-2 text-sm"></label>
+                </div>
+                <button id="btn-export-report" type="button" class="mt-2 w-full rounded border border-violet-300 py-2 text-xs font-bold text-violet-700">Baixar relatório CSV</button>
+            </div>
+            <div id="report-content" class="space-y-4"></div>
+        </section>
+
         <section id="view-gestao" class="view-section fade-in hidden space-y-6">
             
             <div class="card p-4 border-l-4 border-indigo-500">
@@ -196,6 +283,14 @@
                         </select>
                         <input type="text" id="fin-desc" placeholder="Descrição (ex: Cimento)" class="border rounded p-2 text-sm w-2/3 h-10" required>
                     </div>
+                    <select id="fin-category" class="w-full border rounded p-2 text-sm bg-white">
+                        <option value="recebimentos">Recebimentos</option>
+                        <option value="material">Materiais</option>
+                        <option value="servico">Serviços / fornecedor</option>
+                        <option value="pagamento-funcionario">Pagamento de funcionário</option>
+                        <option value="locacao">Locação</option>
+                        <option value="outros">Outros</option>
+                    </select>
                     <div class="flex space-x-2">
                         <div class="relative w-1/2">
                              <span class="absolute left-2 top-2.5 text-gray-500 text-xs font-bold">R$</span>
@@ -204,6 +299,7 @@
                         <button type="submit" class="w-1/2 bg-indigo-600 text-white rounded font-bold text-sm hover:bg-indigo-700 h-10">Adicionar</button>
                     </div>
                 </form>
+                <p class="mb-3 text-[10px] text-gray-500">Para pagamento de funcionário ou locação, use o formulário vinculado abaixo para atualizar os saldos e relatórios sem duplicar o lançamento.</p>
                 <details class="mb-3 border rounded p-3 bg-gray-50">
                     <summary class="text-sm font-bold text-indigo-700 cursor-pointer">📎 Anexar comprovante Pix ou bancário</summary>
                     <form id="form-add-proof" class="mt-3 space-y-3">
@@ -260,27 +356,87 @@
                 <h3 class="font-bold text-lg mb-2 flex items-center">👷 Controle de Pagamentos</h3>
                 <form id="form-add-worker" class="bg-orange-50 p-2 rounded mb-4 flex space-x-2">
                     <input type="text" id="worker-name" placeholder="Nome" class="flex-grow p-2 border rounded text-sm w-1/2" required>
-                    <input type="number" id="worker-rate" placeholder="R$ Dia" class="w-20 p-2 border rounded text-sm" required>
+                    <input type="number" id="worker-rate" min="0.01" step="0.01" placeholder="R$ Dia" class="w-20 p-2 border rounded text-sm" required>
                     <button class="bg-orange-600 text-white px-3 rounded font-bold text-sm">Add</button>
                 </form>
                 <div id="workers-list" class="space-y-4"></div>
+            </div>
+
+            <div class="card p-4 border-l-4 border-amber-500">
+                <h3 class="font-bold text-lg mb-2">🛠️ Locações de equipamentos</h3>
+                <form id="form-add-rental" class="space-y-2 border-b pb-4 mb-4">
+                    <input id="rental-equipment" type="text" maxlength="100" placeholder="Equipamento (ex.: betoneira)" class="w-full border rounded p-2 text-sm" required>
+                    <input id="rental-supplier" type="text" maxlength="100" placeholder="Fornecedor / locadora" class="w-full border rounded p-2 text-sm" required>
+                    <input id="rental-contact" type="text" maxlength="100" placeholder="Contato do fornecedor (opcional)" class="w-full border rounded p-2 text-sm">
+                    <div class="grid grid-cols-2 gap-2">
+                        <label class="text-xs font-bold text-gray-600">Retirada<input id="rental-start" type="date" class="mt-1 w-full border rounded p-2 text-sm" required></label>
+                        <label class="text-xs font-bold text-gray-600">Devolução prevista<input id="rental-due" type="date" class="mt-1 w-full border rounded p-2 text-sm" required></label>
+                    </div>
+                    <div class="grid grid-cols-2 gap-2">
+                        <label class="text-xs font-bold text-gray-600">Diária (R$)<input id="rental-rate" type="number" min="0.01" step="0.01" class="mt-1 w-full border rounded p-2 text-sm" required></label>
+                        <label class="text-xs font-bold text-gray-600">Caução (R$)<input id="rental-deposit" type="number" min="0" step="0.01" value="0" class="mt-1 w-full border rounded p-2 text-sm"></label>
+                    </div>
+                    <button type="submit" class="w-full bg-amber-600 text-white rounded py-2 font-bold text-sm">+ Registrar locação</button>
+                </form>
+                <div id="rentals-list" class="space-y-3"></div>
+            </div>
+
+            <div class="card p-4 border-l-4 border-rose-500">
+                <h3 class="font-bold text-lg mb-2">💸 Registrar pagamento</h3>
+                <p class="text-xs text-gray-500 mb-3">O pagamento será lançado uma única vez como saída no fluxo de caixa.</p>
+                <form id="form-linked-payment" class="space-y-2">
+                    <label class="block text-xs font-bold text-gray-600">Pagamento de
+                        <select id="payment-entity-type" class="mt-1 w-full border rounded p-2 text-sm bg-white">
+                            <option value="worker">Funcionário</option>
+                            <option value="rental">Locação</option>
+                        </select>
+                    </label>
+                    <label class="block text-xs font-bold text-gray-600">Selecionar
+                        <select id="payment-entity" class="mt-1 w-full border rounded p-2 text-sm bg-white" required></select>
+                    </label>
+                    <div class="grid grid-cols-2 gap-2">
+                        <label class="text-xs font-bold text-gray-600">Valor (R$)<input id="linked-payment-amount" type="number" min="0.01" step="0.01" class="mt-1 w-full border rounded p-2 text-sm" required></label>
+                        <label class="text-xs font-bold text-gray-600">Data<input id="linked-payment-date" type="date" class="mt-1 w-full border rounded p-2 text-sm" required></label>
+                    </div>
+                    <label class="block text-xs font-bold text-gray-600">Forma de pagamento
+                        <select id="linked-payment-method" class="mt-1 w-full border rounded p-2 text-sm bg-white">
+                            <option value="pix">Pix</option>
+                            <option value="transferencia">Transferência</option>
+                            <option value="dinheiro">Dinheiro</option>
+                            <option value="cartao">Cartão</option>
+                            <option value="outro">Outro</option>
+                        </select>
+                    </label>
+                    <label class="block text-xs font-bold text-gray-600">Comprovante (opcional; imagem ou PDF)
+                        <input id="linked-payment-file" type="file" accept="image/jpeg,image/png,image/webp,application/pdf,.jpg,.jpeg,.png,.webp,.pdf" class="mt-1 w-full text-xs">
+                    </label>
+                    <button id="btn-linked-payment" type="submit" class="w-full bg-rose-600 text-white rounded py-2 font-bold text-sm">Registrar pagamento e saída</button>
+                </form>
             </div>
         </section>
 
     </main>
 
     <nav class="fixed bottom-0 w-full bg-white border-t border-gray-200 flex justify-around py-2 z-30 pb-safe">
-        <button onclick="switchTab('orcamento')" class="nav-btn active flex flex-col items-center p-2 text-blue-600 w-1/3">
+        <button onclick="switchTab('orcamento')" class="nav-btn active flex flex-col items-center p-1 text-blue-600 w-1/5">
             <span class="text-xl">📝</span>
-            <span class="text-[10px] font-medium">Orçamento</span>
+            <span class="text-[9px] font-medium">Orçamento</span>
         </button>
-        <button onclick="switchTab('historico')" class="nav-btn flex flex-col items-center p-2 text-gray-400 w-1/3 hover:text-blue-500">
+        <button onclick="switchTab('historico')" class="nav-btn flex flex-col items-center p-1 text-gray-400 w-1/5 hover:text-blue-500">
             <span class="text-xl">📂</span>
-            <span class="text-[10px] font-medium">Histórico</span>
+            <span class="text-[9px] font-medium">Histórico</span>
         </button>
-        <button onclick="switchTab('gestao')" class="nav-btn flex flex-col items-center p-2 text-gray-400 w-1/3 hover:text-blue-500">
+        <button onclick="switchTab('evolucao')" class="nav-btn flex flex-col items-center p-1 text-gray-400 w-1/5 hover:text-blue-500">
+            <span class="text-xl">📸</span>
+            <span class="text-[9px] font-medium">Diário</span>
+        </button>
+        <button onclick="switchTab('relatorios')" class="nav-btn flex flex-col items-center p-1 text-gray-400 w-1/5 hover:text-blue-500">
             <span class="text-xl">📊</span>
-            <span class="text-[10px] font-medium">Gestão</span>
+            <span class="text-[9px] font-medium">Relatórios</span>
+        </button>
+        <button onclick="switchTab('gestao')" class="nav-btn flex flex-col items-center p-1 text-gray-400 w-1/5 hover:text-blue-500">
+            <span class="text-xl">📊</span>
+            <span class="text-[9px] font-medium">Gestão</span>
         </button>
     </nav>
     </div>

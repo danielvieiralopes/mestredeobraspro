@@ -40,6 +40,19 @@ set public = false,
     file_size_limit = excluded.file_size_limit,
     allowed_mime_types = excluded.allowed_mime_types;
 
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values (
+    'work-evidence',
+    'work-evidence',
+    false,
+    52428800,
+    array['image/jpeg', 'image/png', 'image/webp', 'video/mp4', 'video/quicktime', 'video/webm']
+)
+on conflict (id) do update
+set public = false,
+    file_size_limit = excluded.file_size_limit,
+    allowed_mime_types = excluded.allowed_mime_types;
+
 drop policy if exists "Users can read their own payment proofs" on storage.objects;
 create policy "Users can read their own payment proofs"
     on storage.objects for select
@@ -64,5 +77,32 @@ create policy "Users can delete their own payment proofs"
     to authenticated
     using (
         bucket_id = 'payment-proofs'
+        and (storage.foldername(name))[1] = (select auth.uid()::text)
+    );
+
+drop policy if exists "Users can read their own work evidence" on storage.objects;
+create policy "Users can read their own work evidence"
+    on storage.objects for select
+    to authenticated
+    using (
+        bucket_id = 'work-evidence'
+        and (storage.foldername(name))[1] = (select auth.uid()::text)
+    );
+
+drop policy if exists "Users can upload their own work evidence" on storage.objects;
+create policy "Users can upload their own work evidence"
+    on storage.objects for insert
+    to authenticated
+    with check (
+        bucket_id = 'work-evidence'
+        and (storage.foldername(name))[1] = (select auth.uid()::text)
+    );
+
+drop policy if exists "Users can delete their own work evidence" on storage.objects;
+create policy "Users can delete their own work evidence"
+    on storage.objects for delete
+    to authenticated
+    using (
+        bucket_id = 'work-evidence'
         and (storage.foldername(name))[1] = (select auth.uid()::text)
     );
