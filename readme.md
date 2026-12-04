@@ -30,6 +30,14 @@ O sistema foi projetado para ser Mobile First (focado no uso pelo celular) e fun
 
 🛠 Locações: Registre equipamentos, fornecedor, período, diária, caução, devolução e pagamentos vinculados ao caixa.
 
+🏠 Resumo da obra: Saldo, orçamentos, etapas abertas, compras e alertas de devolução ou pagamento.
+
+🧱 Materiais: Planeje quantidade, fornecedor, prazo e custo previsto; registre custo real, recebimento e pagamentos sem lançar despesas em duplicidade.
+
+📋 Etapas: Acompanhe tarefas por prazo, responsável e status, relacionando evidências do diário.
+
+📄 Relatório do cliente: Selecione fotos e etapas para imprimir ou salvar em PDF, sem exibir dados financeiros ou pagamentos da equipe.
+
 🛠 Tecnologias Utilizadas
 
 HTML5 & CSS3: Estrutura e estilização.
@@ -58,5 +66,7 @@ O app continua funcionando localmente quando o Supabase não está configurado. 
 Após o login, serviços, orçamentos, fluxo de caixa, equipe, locações, evidências, logo, preferências e rascunho são sincronizados por conta. O estado local existente é usado como ponto inicial quando a conta ainda não tem dados salvos. A leitura dos comprovantes é feita no navegador; confira e corrija os campos reconhecidos antes de salvar. Fotos, vídeos e comprovantes ficam em buckets privados do Supabase; o diário visual aceita JPG, PNG, WebP, MP4, MOV e WebM até 50 MB por arquivo.
 
 Pagamentos registrados para funcionários e locações criam uma única saída vinculada no fluxo de caixa. O saldo dos funcionários é calculado como diárias trabalhadas menos vales e pagamentos registrados. A estimativa de locação usa a diferença entre as datas, com mínimo de uma diária; o valor pago é exibido separadamente.
+
+Compras de materiais só afetam o fluxo de caixa quando o pagamento é registrado; o custo real e o valor pago são exibidos separadamente. O PDF do cliente inclui apenas etapas e mídias selecionadas pelo usuário e não inclui informações financeiras.
 
 O catálogo de serviços e as preferências da empresa são compartilhados entre as obras. Os registros antigos são migrados automaticamente para uma obra chamada **Obra atual**; não é necessário alterar a tabela do Supabase para usar o gerenciamento por obra.

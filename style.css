@@ -39,6 +39,10 @@ body {
     min-height: 50vh;
 }
 
+#client-report-print {
+    display: none;
+}
+
 @media print {
     body {
         padding: 0;
@@ -70,5 +74,40 @@ body {
 
     #view-relatorios {
         min-height: 0;
+    }
+
+    body.printing-client-report #view-resumo,
+    body.printing-client-report #view-orcamento,
+    body.printing-client-report #view-historico,
+    body.printing-client-report #view-evolucao,
+    body.printing-client-report #view-relatorios,
+    body.printing-client-report #view-gestao {
+        display: none !important;
+    }
+
+    body.printing-client-report #client-report-print {
+        display: block !important;
+        max-width: 800px;
+        margin: 0 auto;
+        padding: 24px;
+    }
+
+    .client-report-header {
+        margin-bottom: 24px;
+        border-bottom: 2px solid #0f766e;
+        padding-bottom: 12px;
+    }
+
+    #client-report-print .photo {
+        margin: 16px 0;
+        break-inside: avoid;
+    }
+
+    #client-report-print img {
+        display: block;
+        max-width: 100%;
+        max-height: 640px;
+        margin: 8px auto;
+        object-fit: contain;
     }
 }

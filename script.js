@@ -100,6 +100,8 @@ const normalizeWork = (work) => {
         workLogs: Array.isArray(source.workLogs) ? source.workLogs : [],
         vales: Array.isArray(source.vales) ? source.vales : [],
         rentals: Array.isArray(source.rentals) ? source.rentals : [],
+        purchases: Array.isArray(source.purchases) ? source.purchases : [],
+        tasks: Array.isArray(source.tasks) ? source.tasks : [],
         evidence: Array.isArray(source.evidence) ? source.evidence : [],
         currentDraft: {
             client: typeof draft.client === 'string' ? draft.client : client,
@@ -123,6 +125,8 @@ const createAppState = (data = {}) => {
             workLogs: data.workLogs,
             vales: data.vales,
             rentals: data.rentals,
+            purchases: data.purchases,
+            tasks: data.tasks,
             evidence: data.evidence,
             currentDraft: data.currentDraft
         }));
@@ -157,6 +161,10 @@ const createAppState = (data = {}) => {
         set vales(value) { activeWork().vales = value; },
         get rentals() { return activeWork().rentals; },
         set rentals(value) { activeWork().rentals = value; },
+        get purchases() { return activeWork().purchases; },
+        set purchases(value) { activeWork().purchases = value; },
+        get tasks() { return activeWork().tasks; },
+        set tasks(value) { activeWork().tasks = value; },
         get evidence() { return activeWork().evidence; },
         set evidence(value) { activeWork().evidence = value; }
     };
@@ -203,8 +211,9 @@ window.switchTab = (tabName) => {
         activeBtn.classList.add('text-blue-600');
     }
 
+    if(tabName === 'resumo') renderDashboard();
     if(tabName === 'historico') renderSavedBudgets();
-    if(tabName === 'gestao') { renderFinancials(); renderWorkers(); renderRentals(); }
+    if(tabName === 'gestao') { renderFinancials(); renderWorkers(); renderRentals(); renderPurchases(); renderTasks(); }
     if(tabName === 'evolucao') renderEvidence();
     if(tabName === 'relatorios') renderReports();
 };
@@ -274,11 +283,13 @@ const queueCloudSave = () => {
 
 const saveData = () => {
     persistLocalData();
+    renderDashboard();
     queueCloudSave();
 };
 
 const saveDataAndWait = async () => {
     persistLocalData();
+    renderDashboard();
     clearTimeout(cloudSaveTimer);
     if(!supabaseClient || !currentUser) throw new Error('Faça login para salvar dados na nuvem.');
 
@@ -509,8 +520,11 @@ const renderAppData = () => {
     renderFinancials();
     renderWorkers();
     renderRentals();
+    renderPurchases();
+    renderTasks();
     if(!document.getElementById('view-evolucao').classList.contains('hidden')) renderEvidence();
     renderReports();
+    renderDashboard();
 };
 
 const clearLocalAppData = () => {
@@ -1596,6 +1610,101 @@ const getRentalTotals = (rental) => {
     };
 };
 
+const getPurchaseTotals = (purchase) => {
+    const payments = state.financials.filter(item => item.type === 'out' && item.purchaseId === purchase.id);
+    const paid = payments.reduce((total, item) => total + (Number(item.val) || 0), 0);
+    const actualCost = Number(purchase.actualCost) || 0;
+    return {
+        estimated: Number(purchase.estimatedCost) || 0,
+        actual: actualCost,
+        paid,
+        pending: Math.max(0, actualCost - paid)
+    };
+};
+
+const renderDashboard = () => {
+    const work = getActiveWork();
+    const today = getLocalDateISO();
+    const dateInDays = (date, days) => {
+        const [year, month, day] = date.split('-').map(Number);
+        return getLocalDateISO(new Date(year, month - 1, day + days));
+    };
+    const totalIn = state.financials
+        .filter(item => item.type === 'in')
+        .reduce((total, item) => total + (Number(item.val) || 0), 0);
+    const totalOut = state.financials
+        .filter(item => item.type === 'out')
+        .reduce((total, item) => total + (Number(item.val) || 0), 0);
+    const totalBudgets = state.savedBudgets.reduce((total, budget) => total + (Number(budget.total) || 0), 0);
+    const pendingPayroll = state.workers.reduce((total, worker) => total + Math.max(0, getWorkerTotals(worker).due), 0);
+    const openTasks = state.tasks.filter(task => task.status !== 'completed').length;
+    const pendingPurchases = state.purchases.filter(purchase => purchase.status !== 'received').length;
+    const alerts = [];
+
+    state.rentals.filter(rental => !rental.returnedDate && rental.expectedReturnDate)
+        .forEach((rental) => {
+            if(rental.expectedReturnDate < today) {
+                alerts.push({ priority: 0, target: 'rental', text: `Devolução atrasada: ${rental.equipment} (prevista ${formatDateForDisplay(rental.expectedReturnDate)})` });
+            } else if(rental.expectedReturnDate <= dateInDays(today, 3)) {
+                alerts.push({ priority: 1, target: 'rental', text: `Devolução próxima: ${rental.equipment} (${formatDateForDisplay(rental.expectedReturnDate)})` });
+            }
+        });
+    state.tasks.filter(task => task.status !== 'completed' && task.dueDate && task.dueDate < today)
+        .forEach(task => alerts.push({ priority: 0, target: 'task', text: `Etapa atrasada: ${task.title} (prazo ${formatDateForDisplay(task.dueDate)})` }));
+    state.purchases.filter(purchase => purchase.status !== 'received' && purchase.neededBy)
+        .forEach((purchase) => {
+            if(purchase.neededBy < today) {
+                alerts.push({ priority: 0, target: 'purchase', text: `Compra atrasada: ${purchase.item} (necessária em ${formatDateForDisplay(purchase.neededBy)})` });
+            } else if(purchase.neededBy <= dateInDays(today, 3)) {
+                alerts.push({ priority: 1, target: 'purchase', text: `Compra próxima: ${purchase.item} (${formatDateForDisplay(purchase.neededBy)})` });
+            }
+        });
+    state.workers.forEach((worker) => {
+        const due = getWorkerTotals(worker).due;
+        if(due > 0) alerts.push({ priority: 2, target: 'worker', text: `Pagamento pendente: ${worker.name} (${formatMoney(due)})` });
+    });
+
+    document.getElementById('dashboard-work-name').textContent =
+        work.client ? `${work.name} · Cliente: ${work.client}` : work.name;
+    document.getElementById('dashboard-in').textContent = formatMoney(totalIn);
+    document.getElementById('dashboard-out').textContent = formatMoney(totalOut);
+    document.getElementById('dashboard-balance').textContent = formatMoney(totalIn - totalOut);
+    document.getElementById('dashboard-budgets').textContent = formatMoney(totalBudgets);
+
+    const alertList = document.getElementById('dashboard-alerts');
+    alertList.replaceChildren();
+    alerts.sort((a, b) => a.priority - b.priority);
+    if(alerts.length === 0) {
+        const empty = document.createElement('p');
+        empty.className = 'text-xs text-gray-500';
+        empty.textContent = 'Nenhum prazo próximo ou pagamento pendente.';
+        alertList.appendChild(empty);
+    } else {
+        alerts.slice(0, 10).forEach((alert) => {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = `w-full rounded p-2 text-left text-xs ${alert.priority === 0 ? 'bg-red-50 text-red-700' : alert.priority === 1 ? 'bg-amber-50 text-amber-800' : 'bg-blue-50 text-blue-800'}`;
+            button.textContent = alert.text;
+            button.addEventListener('click', () => {
+                window.switchTab('gestao');
+                const detailsId = alert.target === 'task' ? 'planning-details'
+                    : alert.target === 'purchase' ? 'purchases-details' : '';
+                if(detailsId) document.getElementById(detailsId).open = true;
+                const destination = alert.target === 'task' ? 'planning-details'
+                    : alert.target === 'purchase' ? 'purchases-details'
+                        : alert.target === 'rental' ? 'rentals-list' : 'workers-list';
+                document.getElementById(destination).scrollIntoView({ behavior: 'smooth', block: 'center' });
+            });
+            alertList.appendChild(button);
+        });
+    }
+
+    const status = document.createElement('p');
+    status.className = 'mt-2 text-[10px] text-gray-500';
+    status.textContent = `${openTasks} etapa(s) em aberto · ${pendingPurchases} compra(s) pendente(s) · ${formatMoney(pendingPayroll)} a pagar à equipe`;
+    alertList.appendChild(status);
+};
+
 const escapeCSV = (value) => {
     let text = String(value == null ? '' : value);
     if(/^[=+\-@]/.test(text)) text = `'${text}`;
@@ -1647,6 +1756,17 @@ const renderReports = () => {
     const rentals = state.rentals.filter(item => inRange(item.startDate)
         || state.financials.some(payment => payment.rentalId === item.id && inRange(payment.date || payment.timestamp)));
     const rentalEstimate = rentals.reduce((total, rental) => total + getRentalTotals(rental).accrued, 0);
+    const purchases = state.purchases.filter(item => (item.neededBy && inRange(item.neededBy))
+        || (item.purchasedAt && inRange(item.purchasedAt))
+        || state.financials.some(payment => payment.purchaseId === item.id && inRange(payment.date || payment.timestamp)));
+    const purchaseTotals = purchases.reduce((totals, purchase) => {
+        const values = getPurchaseTotals(purchase);
+        totals.estimated += values.estimated;
+        totals.actual += values.actual;
+        totals.paid += values.paid;
+        totals.pending += values.pending;
+        return totals;
+    }, { estimated: 0, actual: 0, paid: 0, pending: 0 });
     const categoryRows = Array.from(categories.entries()).map(([label, totals]) => `
         <tr class="border-t">
             <td class="py-2">${escapeHTML(label)}</td>
@@ -1696,6 +1816,19 @@ const renderReports = () => {
                     .reduce((total, payment) => total + (Number(payment.val) || 0), 0);
                 return `<li class="py-2 flex justify-between gap-2"><span>${escapeHTML(rental.equipment)} · ${totals.days} diária(s) · Pago no período: ${formatMoney(paidInRange)}</span><strong>${formatMoney(totals.accrued)}</strong></li>`;
             }).join('') || '<li class="py-2 text-gray-400">Nenhuma locação iniciada no período.</li>'}</ul>
+        </div>
+        <div class="card p-4">
+            <h3 class="font-bold text-gray-800">Compras de materiais</h3>
+            <div class="mt-2 grid grid-cols-2 gap-2 text-xs">
+                <p>Previsto: <strong>${formatMoney(purchaseTotals.estimated)}</strong></p>
+                <p>Custo real: <strong>${formatMoney(purchaseTotals.actual)}</strong></p>
+                <p>Pago: <strong>${formatMoney(purchaseTotals.paid)}</strong></p>
+                <p>Pendente: <strong>${formatMoney(purchaseTotals.pending)}</strong></p>
+            </div>
+            <ul class="mt-2 divide-y text-xs">${purchases.map(purchase => {
+                const values = getPurchaseTotals(purchase);
+                return `<li class="py-2 flex justify-between gap-2"><span>${escapeHTML(purchase.item)} · ${escapeHTML(purchase.status || 'planned')}</span><span>${formatMoney(values.actual)} · pago ${formatMoney(values.paid)}</span></li>`;
+            }).join('') || '<li class="py-2 text-gray-400">Nenhuma compra no período.</li>'}</ul>
         </div>`;
 };
 
@@ -1743,6 +1876,19 @@ document.getElementById('btn-export-report').addEventListener('click', () => {
             totals.accrued.toFixed(2).replace('.', ',')
         ]);
     });
+    state.purchases.filter(item => (item.neededBy && inRange(item.neededBy))
+        || (item.purchasedAt && inRange(item.purchasedAt))
+        || state.financials.some(payment => payment.purchaseId === item.id && inRange(payment.date || payment.timestamp)))
+        .forEach((purchase) => {
+            const totals = getPurchaseTotals(purchase);
+            rows.push([
+                'Compra de material',
+                purchase.neededBy || purchase.purchasedAt || '',
+                `${purchase.item} - ${purchase.quantity} ${purchase.unit}; previsto ${totals.estimated.toFixed(2)}; real ${totals.actual.toFixed(2)}; pago ${totals.paid.toFixed(2)}`,
+                purchase.supplier || purchase.status || 'Planejada',
+                totals.pending.toFixed(2).replace('.', ',')
+            ]);
+        });
     const csv = `\uFEFF${rows.map(row => row.map(escapeCSV).join(';')).join('\r\n')}`;
     downloadFile(new File([csv], `relatorio-${fromDate || 'inicio'}-${toDate || 'hoje'}.csv`, { type: 'text/csv;charset=utf-8' }));
 });
@@ -1776,6 +1922,8 @@ const renderEvidence = async () => {
     const selectedService = serviceSelect.value;
     const workerSelect = document.getElementById('evidence-worker');
     const selectedWorker = workerSelect.value;
+    const taskSelect = document.getElementById('evidence-task');
+    const selectedTask = taskSelect.value;
     const filterService = document.getElementById('evidence-filter-service');
     const filterWorker = document.getElementById('evidence-filter-worker');
     const filterServiceValue = filterService.value;
@@ -1788,6 +1936,9 @@ const renderEvidence = async () => {
     workerSelect.innerHTML = '<option value="">Sem responsável</option>' +
         state.workers.map(worker => `<option value="${escapeHTML(worker.id)}">${escapeHTML(worker.name)}</option>`).join('');
     if(state.workers.some(worker => worker.id === selectedWorker)) workerSelect.value = selectedWorker;
+    taskSelect.innerHTML = '<option value="">Sem etapa</option>' +
+        state.tasks.map(task => `<option value="${escapeHTML(task.id)}">${escapeHTML(task.title)}</option>`).join('');
+    if(state.tasks.some(task => task.id === selectedTask)) taskSelect.value = selectedTask;
     filterService.innerHTML = '<option value="">Todos os serviços</option>' + serviceOptions;
     if(state.services.some(service => service.desc === filterServiceValue)) filterService.value = filterServiceValue;
     filterWorker.innerHTML = '<option value="">Todos os funcionários</option>' +
@@ -1814,6 +1965,8 @@ const renderEvidence = async () => {
             && (!filterFrom || toDateISO(entry.date) >= filterFrom)
             && (!filterTo || toDateISO(entry.date) <= filterTo))
         .sort((a, b) => toDateISO(b.date).localeCompare(toDateISO(a.date)));
+    document.getElementById('client-report-selection-count').textContent =
+        `${state.evidence.filter(entry => entry.includeInClientReport).length} registro(s) selecionado(s) para o PDF`;
     list.innerHTML = '';
     if(entries.length === 0) {
         list.innerHTML = '<p class="card p-4 text-center text-sm text-gray-400">Ainda não há registros visuais nesta obra.</p>';
@@ -1835,7 +1988,8 @@ const renderEvidence = async () => {
         meta.className = 'text-[10px] text-teal-700';
         const phaseLabels = { registro: 'Registro', antes: 'Antes', durante: 'Durante', depois: 'Depois' };
         const workerName = state.workers.find(worker => worker.id === entry.workerId)?.name;
-        meta.textContent = `${entry.service || 'Outro serviço'} · ${phaseLabels[entry.phase] || 'Registro'} · ${formatDateForDisplay(entry.date)}${workerName ? ` · ${workerName}` : ''}`;
+        const taskTitle = state.tasks.find(task => task.id === entry.taskId)?.title;
+        meta.textContent = `${entry.service || 'Outro serviço'} · ${phaseLabels[entry.phase] || 'Registro'} · ${formatDateForDisplay(entry.date)}${workerName ? ` · ${workerName}` : ''}${taskTitle ? ` · Etapa: ${taskTitle}` : ''}`;
         text.append(title, meta);
         const removeButton = document.createElement('button');
         removeButton.type = 'button';
@@ -1844,6 +1998,19 @@ const renderEvidence = async () => {
         removeButton.addEventListener('click', () => { void deleteEvidence(entry.id); });
         heading.append(text, removeButton);
         content.appendChild(heading);
+        const clientLabel = document.createElement('label');
+        clientLabel.className = 'mt-2 flex items-center gap-2 text-[10px] text-gray-600';
+        const clientCheckbox = document.createElement('input');
+        clientCheckbox.type = 'checkbox';
+        clientCheckbox.checked = Boolean(entry.includeInClientReport);
+        clientCheckbox.addEventListener('change', () => {
+            entry.includeInClientReport = clientCheckbox.checked;
+            saveData();
+            document.getElementById('client-report-selection-count').textContent =
+                `${state.evidence.filter(item => item.includeInClientReport).length} registro(s) selecionado(s) para o PDF`;
+        });
+        clientLabel.append(clientCheckbox, document.createTextNode('Incluir no relatório do cliente'));
+        content.appendChild(clientLabel);
         if(entry.description) {
             const description = document.createElement('p');
             description.className = 'mt-2 whitespace-pre-wrap text-xs text-gray-600';
@@ -1958,6 +2125,7 @@ document.getElementById('form-add-evidence').addEventListener('submit', async (e
             title,
             service: document.getElementById('evidence-service').value,
             workerId: document.getElementById('evidence-worker').value,
+            taskId: document.getElementById('evidence-task').value,
             phase: document.getElementById('evidence-phase').value,
             comparisonId: document.getElementById('evidence-compare').value,
             description: document.getElementById('evidence-description').value.trim(),
@@ -1994,6 +2162,82 @@ document.getElementById('form-add-evidence').addEventListener('submit', async (e
 document.getElementById('evidence-service').addEventListener('change', () => { void renderEvidence(); });
 ['evidence-filter-service', 'evidence-filter-worker', 'evidence-filter-from', 'evidence-filter-to']
     .forEach(id => document.getElementById(id).addEventListener('change', () => { void renderEvidence(); }));
+
+window.generateClientReport = async () => {
+    const selected = state.evidence.filter(entry => entry.includeInClientReport);
+    if(selected.length === 0) return alert('Selecione pelo menos uma foto ou vídeo no diário da obra.');
+    if(!supabaseClient || !currentUser) return alert('Entre na conta Supabase para gerar o relatório com as mídias privadas.');
+
+    const printView = document.getElementById('client-report-print');
+    const button = document.getElementById('btn-client-report');
+    if(button) button.disabled = true;
+    try {
+        const photoEntries = [];
+        const videoEntries = [];
+        for(const entry of selected) {
+            if(entry.mimeType && entry.mimeType.startsWith('video/')) {
+                videoEntries.push(entry);
+                continue;
+            }
+            const { data, error } = await supabaseClient.storage
+                .from(EVIDENCE_BUCKET)
+                .createSignedUrl(entry.path, 3600);
+            if(error) throw error;
+            photoEntries.push({ entry, url: data.signedUrl });
+        }
+
+        const activeWork = getActiveWork();
+        const statusLabels = { pending: 'Pendente', in_progress: 'Em andamento', completed: 'Concluída' };
+        const progress = state.tasks.map(task => `
+            <li><strong>${escapeHTML(task.title)}</strong> — ${statusLabels[task.status] || 'Pendente'}${task.dueDate ? ` · Prazo: ${formatDateForDisplay(task.dueDate)}` : ''}</li>
+        `).join('');
+        const photos = photoEntries.map(({ entry, url }) => `
+            <article class="photo">
+                <h3>${escapeHTML(entry.title)}</h3>
+                <p>${escapeHTML(entry.service || 'Outro serviço')} · ${formatDateForDisplay(entry.date)}</p>
+                ${entry.description ? `<p>${escapeHTML(entry.description)}</p>` : ''}
+                <img src="${escapeHTML(url)}" alt="${escapeHTML(entry.title)}">
+            </article>
+        `).join('');
+        const videos = videoEntries.map(entry => `
+            <li>${escapeHTML(entry.title)} — vídeo registrado em ${formatDateForDisplay(entry.date)} (arquivo não incorporado ao PDF)</li>
+        `).join('');
+
+        printView.innerHTML = `
+            <div class="client-report-header">
+                <h1>Relatório de progresso</h1>
+                <h2>${escapeHTML(activeWork.name)}</h2>
+                ${activeWork.client ? `<p>Cliente: ${escapeHTML(activeWork.client)}</p>` : ''}
+                <p>Gerado em ${formatDateForDisplay(getLocalDateISO())}</p>
+            </div>
+            <section>
+                <h2>Etapas da obra</h2>
+                <ul>${progress || '<li>Etapas ainda não cadastradas.</li>'}</ul>
+            </section>
+            <section>
+                <h2>Registros visuais selecionados</h2>
+                ${photos || '<p>Nenhuma foto selecionada.</p>'}
+                ${videos ? `<h3>Vídeos registrados</h3><ul>${videos}</ul>` : ''}
+            </section>`;
+
+        printView.classList.remove('hidden');
+        document.body.classList.add('printing-client-report');
+        await Promise.all(Array.from(printView.querySelectorAll('img')).map(image =>
+            image.decode().catch((error) => {
+                throw new Error(`Não foi possível carregar a foto "${image.alt}" para o relatório: ${error.message}`);
+            })
+        ));
+        window.print();
+    } catch(error) {
+        console.error('Não foi possível gerar o relatório do cliente:', error);
+        alert(`Não foi possível gerar o relatório: ${error.message || 'erro desconhecido'}.`);
+    } finally {
+        document.body.classList.remove('printing-client-report');
+        printView.classList.add('hidden');
+        printView.replaceChildren();
+        if(button) button.disabled = false;
+    }
+};
 
 window.deleteEvidence = async (id) => {
     const entry = state.evidence.find(item => item.id === id);
@@ -2342,9 +2586,12 @@ const refreshPaymentEntities = (preferredId = '') => {
     const select = document.getElementById('payment-entity');
     const records = type === 'worker'
         ? state.workers.map(worker => ({ id: worker.id, label: worker.name }))
-        : state.rentals.map(rental => ({
+        : type === 'rental' ? state.rentals.map(rental => ({
             id: rental.id,
             label: `${rental.equipment}${rental.returnedDate ? ' (devolvido)' : ''}`
+        })) : state.purchases.map(purchase => ({
+            id: purchase.id,
+            label: `${purchase.item}${purchase.actualCost != null ? ` · pendente ${formatMoney(getPurchaseTotals(purchase).pending)}` : ' · registre o custo real'}`
         }));
     select.innerHTML = records.map(item => `<option value="${escapeHTML(item.id)}">${escapeHTML(item.label)}</option>`).join('');
     if(preferredId && records.some(item => item.id === preferredId)) select.value = preferredId;
@@ -2357,6 +2604,15 @@ const updatePaymentAmountSuggestion = () => {
     const amountInput = document.getElementById('linked-payment-amount');
     amountInput.removeAttribute('max');
     if(type !== 'worker') {
+        if(type === 'purchase') {
+            const purchase = state.purchases.find(item => item.id === id);
+            if(purchase) {
+                const pending = getPurchaseTotals(purchase).pending;
+                amountInput.value = pending ? pending.toFixed(2) : '';
+                if(pending) amountInput.max = pending.toFixed(2);
+            } else amountInput.value = '';
+            return;
+        }
         amountInput.value = '';
         return;
     }
@@ -2447,6 +2703,253 @@ const renderRentals = () => {
     });
     refreshPaymentEntities();
 };
+
+const renderTasks = () => {
+    const container = document.getElementById('tasks-list');
+    const workerSelect = document.getElementById('task-worker');
+    if(!container || !workerSelect) return;
+    const selectedWorker = workerSelect.value;
+    workerSelect.innerHTML = '<option value="">Não definido</option>' +
+        state.workers.map(worker => `<option value="${escapeHTML(worker.id)}">${escapeHTML(worker.name)}</option>`).join('');
+    if(state.workers.some(worker => worker.id === selectedWorker)) workerSelect.value = selectedWorker;
+    const evidenceTask = document.getElementById('evidence-task');
+    if(evidenceTask && !document.getElementById('view-evolucao').classList.contains('hidden')) renderEvidence();
+
+    container.replaceChildren();
+    if(state.tasks.length === 0) {
+        container.innerHTML = '<p class="text-center text-xs text-gray-400">Nenhuma etapa cadastrada nesta obra.</p>';
+        return;
+    }
+
+    const statusLabels = { pending: 'Pendente', in_progress: 'Em andamento', completed: 'Concluída' };
+    state.tasks.slice().sort((a, b) => (a.dueDate || '9999-12-31').localeCompare(b.dueDate || '9999-12-31'))
+        .forEach((task) => {
+            const card = document.createElement('article');
+            card.className = 'rounded border bg-white p-3';
+            const header = document.createElement('div');
+            header.className = 'flex items-start justify-between gap-2';
+            const title = document.createElement('div');
+            const heading = document.createElement('h4');
+            heading.className = 'text-sm font-bold text-gray-800';
+            heading.textContent = task.title;
+            title.appendChild(heading);
+            if(task.description) {
+                const description = document.createElement('p');
+                description.className = 'mt-1 whitespace-pre-wrap text-xs text-gray-500';
+                description.textContent = task.description;
+                title.appendChild(description);
+            }
+            const remove = document.createElement('button');
+            remove.type = 'button';
+            remove.className = 'text-xs text-red-500 underline';
+            remove.textContent = 'Excluir';
+            remove.addEventListener('click', () => { void deleteTask(task.id); });
+            header.append(title, remove);
+            const assignedWorker = state.workers.find(worker => worker.id === task.workerId);
+            const meta = document.createElement('p');
+            meta.className = 'mt-2 text-[10px] text-gray-500';
+            meta.textContent = `${task.dueDate ? `Prazo: ${formatDateForDisplay(task.dueDate)}` : 'Sem prazo'}${assignedWorker ? ` · ${assignedWorker.name}` : ''}`;
+            const status = document.createElement('select');
+            status.className = 'mt-2 w-full rounded border p-2 text-xs';
+            status.innerHTML = Object.entries(statusLabels).map(([value, label]) =>
+                `<option value="${value}">${label}</option>`
+            ).join('');
+            status.value = statusLabels[task.status] ? task.status : 'pending';
+            status.addEventListener('change', () => {
+                task.status = status.value;
+                task.completedAt = task.status === 'completed' ? getLocalDateISO() : '';
+                saveData();
+                renderTasks();
+            });
+            card.append(header, meta, status);
+            container.appendChild(card);
+        });
+};
+
+window.deleteTask = (taskId) => {
+    const task = state.tasks.find(item => item.id === taskId);
+    if(!task || !confirm(`Excluir a etapa "${task.title}"? As evidências permanecerão no diário.`)) return;
+    state.tasks = state.tasks.filter(item => item.id !== taskId);
+    state.evidence = state.evidence.map(item => item.taskId === taskId ? { ...item, taskId: '' } : item);
+    saveData();
+    renderTasks();
+    if(!document.getElementById('view-evolucao').classList.contains('hidden')) renderEvidence();
+};
+
+document.getElementById('form-add-task').addEventListener('submit', (event) => {
+    event.preventDefault();
+    const title = document.getElementById('task-title').value.trim();
+    const description = document.getElementById('task-description').value.trim();
+    const dueDate = document.getElementById('task-due-date').value;
+    if(!title || (dueDate && !isValidDateISO(dueDate))) return alert('Informe uma etapa e um prazo válido.');
+    state.tasks.push({
+        id: getID(),
+        title,
+        description,
+        dueDate,
+        workerId: document.getElementById('task-worker').value,
+        status: 'pending',
+        completedAt: ''
+    });
+    saveData();
+    event.target.reset();
+    renderTasks();
+    renderDashboard();
+});
+
+const renderPurchases = () => {
+    const container = document.getElementById('purchases-list');
+    if(!container) return;
+    container.replaceChildren();
+    if(state.purchases.length === 0) {
+        container.innerHTML = '<p class="text-center text-xs text-gray-400">Nenhuma compra planejada nesta obra.</p>';
+        refreshPaymentEntities();
+        return;
+    }
+
+    const statusLabels = { planned: 'Planejada', purchased: 'Comprada', received: 'Recebida' };
+    state.purchases.slice().sort((a, b) => (a.neededBy || '9999-12-31').localeCompare(b.neededBy || '9999-12-31'))
+        .forEach((purchase) => {
+            const totals = getPurchaseTotals(purchase);
+            const card = document.createElement('article');
+            card.className = 'rounded border bg-white p-3';
+            const header = document.createElement('div');
+            header.className = 'flex items-start justify-between gap-2';
+            const info = document.createElement('div');
+            const title = document.createElement('h4');
+            title.className = 'text-sm font-bold';
+            title.textContent = purchase.item;
+            const details = document.createElement('p');
+            details.className = 'text-[10px] text-gray-500';
+            details.textContent = `${purchase.quantity} ${purchase.unit}${purchase.supplier ? ` · ${purchase.supplier}` : ''}`;
+            info.append(title, details);
+            const remove = document.createElement('button');
+            remove.type = 'button';
+            remove.className = 'text-xs text-red-500 underline';
+            remove.textContent = 'Excluir';
+            remove.addEventListener('click', () => { void deletePurchase(purchase.id); });
+            header.append(info, remove);
+            const meta = document.createElement('p');
+            meta.className = 'mt-2 text-[10px] text-gray-500';
+            meta.textContent = `${purchase.neededBy ? `Necessária até ${formatDateForDisplay(purchase.neededBy)}` : 'Sem data necessária'} · ${statusLabels[purchase.status] || 'Planejada'}`;
+            const values = document.createElement('div');
+            values.className = 'mt-2 grid grid-cols-2 gap-2 rounded bg-gray-50 p-2 text-xs';
+            values.innerHTML = `<span>Previsto: <strong>${formatMoney(totals.estimated)}</strong></span><span>Real: <strong>${formatMoney(totals.actual)}</strong></span><span>Pago: ${formatMoney(totals.paid)}</span><span>Pendente: <strong>${formatMoney(totals.pending)}</strong></span>`;
+            const actions = document.createElement('div');
+            actions.className = 'mt-2 flex justify-end gap-3 text-xs';
+            if(purchase.status === 'planned') {
+                const bought = document.createElement('button');
+                bought.type = 'button';
+                bought.className = 'text-lime-800 underline';
+                bought.textContent = 'Registrar compra';
+                bought.addEventListener('click', () => markPurchasePurchased(purchase.id));
+                actions.appendChild(bought);
+            }
+            if(purchase.status !== 'received') {
+                const received = document.createElement('button');
+                received.type = 'button';
+                received.className = 'text-cyan-800 underline';
+                received.textContent = 'Marcar recebida';
+                received.addEventListener('click', () => markPurchaseReceived(purchase.id));
+                actions.appendChild(received);
+            }
+            const pay = document.createElement('button');
+            pay.type = 'button';
+            pay.className = 'text-green-700 underline';
+            pay.textContent = 'Registrar pagamento';
+            pay.disabled = totals.pending <= 0;
+            pay.addEventListener('click', () => preparePurchasePayment(purchase.id));
+            actions.appendChild(pay);
+            card.append(header, meta, values, actions);
+            container.appendChild(card);
+        });
+    refreshPaymentEntities();
+};
+
+const markPurchasePurchased = (purchaseId) => {
+    const purchase = state.purchases.find(item => item.id === purchaseId);
+    if(!purchase) return false;
+    const suggested = Number(purchase.estimatedCost) || 0;
+    const actualText = prompt('Qual foi o custo real da compra? (R$)', suggested.toFixed(2).replace('.', ','));
+    if(actualText === null) return false;
+    const enteredAmount = actualText.trim();
+    const normalizedAmount = enteredAmount.includes(',')
+        ? enteredAmount.replace(/\./g, '').replace(',', '.')
+        : enteredAmount;
+    const actualCost = Number(normalizedAmount);
+    if(!enteredAmount || !Number.isFinite(actualCost) || actualCost < 0) {
+        alert('Informe um custo real válido, igual ou maior que zero.');
+        return false;
+    }
+    purchase.actualCost = actualCost;
+    purchase.status = 'purchased';
+    purchase.purchasedAt = getLocalDateISO();
+    saveData();
+    renderPurchases();
+    renderReports();
+    return true;
+};
+
+const markPurchaseReceived = (purchaseId) => {
+    const purchase = state.purchases.find(item => item.id === purchaseId);
+    if(!purchase) return;
+    if(purchase.actualCost == null && !markPurchasePurchased(purchaseId)) return;
+    purchase.status = 'received';
+    purchase.receivedAt = getLocalDateISO();
+    saveData();
+    renderPurchases();
+    renderReports();
+};
+
+const deletePurchase = async (purchaseId) => {
+    const purchase = state.purchases.find(item => item.id === purchaseId);
+    if(!purchase || !confirm(`Excluir a compra "${purchase.item}"? Pagamentos já lançados continuarão no fluxo de caixa.`)) return;
+    state.financials = state.financials.map(item => item.purchaseId === purchaseId
+        ? { ...item, purchaseId: undefined }
+        : item);
+    state.purchases = state.purchases.filter(item => item.id !== purchaseId);
+    saveData();
+    renderFinancials();
+    renderPurchases();
+    renderReports();
+};
+
+window.preparePurchasePayment = (purchaseId) => {
+    document.getElementById('payment-entity-type').value = 'purchase';
+    refreshPaymentEntities(purchaseId);
+    document.getElementById('linked-payment-amount').focus();
+    document.getElementById('form-linked-payment').scrollIntoView({ behavior: 'smooth', block: 'center' });
+};
+
+document.getElementById('form-add-purchase').addEventListener('submit', (event) => {
+    event.preventDefault();
+    const item = document.getElementById('purchase-item').value.trim();
+    const quantity = Number(document.getElementById('purchase-quantity').value);
+    const unit = document.getElementById('purchase-unit').value.trim();
+    const neededBy = document.getElementById('purchase-needed-by').value;
+    const estimatedCost = Number(document.getElementById('purchase-estimate').value);
+    if(!item || !unit || !Number.isFinite(quantity) || quantity <= 0
+        || !Number.isFinite(estimatedCost) || estimatedCost < 0
+        || (neededBy && !isValidDateISO(neededBy))) {
+        return alert('Confira material, quantidade, unidade, data e custo previsto.');
+    }
+    state.purchases.push({
+        id: getID(),
+        item,
+        quantity,
+        unit,
+        supplier: document.getElementById('purchase-supplier').value.trim(),
+        neededBy,
+        estimatedCost,
+        actualCost: null,
+        status: 'planned'
+    });
+    saveData();
+    event.target.reset();
+    document.getElementById('purchase-estimate').value = '0';
+    renderPurchases();
+    renderDashboard();
+});
 
 window.prepareRentalPayment = (rentalId) => {
     document.getElementById('payment-entity-type').value = 'rental';
@@ -2544,8 +3047,16 @@ document.getElementById('form-linked-payment').addEventListener('submit', async 
             const rental = state.rentals.find(item => item.id === entityId);
             if(!rental) throw new Error('Selecione uma locação válida.');
             desc = `Pagamento locação - ${rental.equipment}`;
+        } else if(type === 'purchase') {
+            const purchase = state.purchases.find(item => item.id === entityId);
+            if(!purchase || Number(purchase.actualCost) <= 0) throw new Error('Registre a compra e o custo real antes de pagar.');
+            const balance = getPurchaseTotals(purchase).pending;
+            if(balance <= 0 || amount > balance + 0.00001) {
+                throw new Error(`O pagamento não pode ultrapassar o saldo pendente de ${formatMoney(balance)}.`);
+            }
+            desc = `Pagamento material - ${purchase.item}`;
         } else {
-            throw new Error('Selecione funcionário ou locação.');
+            throw new Error('Selecione funcionário, locação ou compra.');
         }
 
         if(file && (!supabaseClient || !currentUser)) throw new Error('Entre na conta Supabase para armazenar o comprovante.');
@@ -2569,9 +3080,11 @@ document.getElementById('form-linked-payment').addEventListener('submit', async 
             val: amount,
             date,
             timestamp: new Date(`${date}T12:00:00`).toISOString(),
-            category: type === 'worker' ? 'pagamento-funcionario' : 'locacao',
+            category: type === 'worker' ? 'pagamento-funcionario' : type === 'rental' ? 'locacao' : 'material',
             paymentMethod,
-            ...(type === 'worker' ? { workerId: entityId } : { rentalId: entityId }),
+            ...(type === 'worker' ? { workerId: entityId }
+                : type === 'rental' ? { rentalId: entityId }
+                    : { purchaseId: entityId }),
             ...(uploadedPath ? { proofPath: uploadedPath } : {})
         };
         state.financials.unshift(transaction);
@@ -2582,6 +3095,7 @@ document.getElementById('form-linked-payment').addEventListener('submit', async 
         renderFinancials();
         renderWorkers();
         renderRentals();
+        renderPurchases();
         renderReports();
         alert('Pagamento registrado no fluxo de caixa.');
     } catch(error) {
@@ -2615,6 +3129,7 @@ document.getElementById('form-add-worker').addEventListener('submit', (e) => {
     saveData();
     renderWorkers();
     renderReports();
+    renderDashboard();
     if(!document.getElementById('view-evolucao').classList.contains('hidden')) renderEvidence();
     e.target.reset();
 });
@@ -2661,8 +3176,12 @@ window.deleteWorker = (id) => {
         state.evidence = state.evidence.map(item => item.workerId === id
             ? { ...item, workerId: undefined }
             : item);
+        state.tasks = state.tasks.map(item => item.workerId === id
+            ? { ...item, workerId: '' }
+            : item);
         saveData();
         renderWorkers();
+        renderTasks();
         renderFinancials();
         renderReports();
         if(!document.getElementById('view-evolucao').classList.contains('hidden')) renderEvidence();
