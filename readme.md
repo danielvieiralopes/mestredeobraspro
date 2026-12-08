@@ -38,6 +38,8 @@ O sistema foi projetado para ser Mobile First (focado no uso pelo celular) e fun
 
 📄 Relatório do cliente: Selecione fotos e etapas para imprimir ou salvar em PDF, sem exibir dados financeiros ou pagamentos da equipe.
 
+💡 Tutorial guiado: Apresenta as principais funções na primeira utilização, permite avançar, voltar ou pular e pode ser reaberto pelo botão de ajuda no cabeçalho.
+
 🛠 Tecnologias Utilizadas
 
 HTML5 & CSS3: Estrutura e estilização.
@@ -68,5 +70,7 @@ Após o login, serviços, orçamentos, fluxo de caixa, equipe, locações, evid�
 Pagamentos registrados para funcionários e locações criam uma única saída vinculada no fluxo de caixa. O saldo dos funcionários é calculado como diárias trabalhadas menos vales e pagamentos registrados. A estimativa de locação usa a diferença entre as datas, com mínimo de uma diária; o valor pago é exibido separadamente.
 
 Compras de materiais só afetam o fluxo de caixa quando o pagamento é registrado; o custo real e o valor pago são exibidos separadamente. O PDF do cliente inclui apenas etapas e mídias selecionadas pelo usuário e não inclui informações financeiras.
+
+O tutorial é exibido uma vez por conta e navegador. A pessoa pode reabri-lo pelo botão `?` no cabeçalho; a versão do tutorial é controlada no código para permitir apresentar novamente a orientação quando houver uma atualização relevante.
 
 O catálogo de serviços e as preferências da empresa são compartilhados entre as obras. Os registros antigos são migrados automaticamente para uma obra chamada **Obra atual**; não é necessário alterar a tabela do Supabase para usar o gerenciamento por obra.

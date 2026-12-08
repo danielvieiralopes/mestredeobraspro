@@ -196,6 +196,70 @@ let loadingUserId = null;
 let cloudSaveTimer = null;
 let cloudSaveQueue = Promise.resolve();
 
+const TUTORIAL_VERSION = '1';
+const TUTORIAL_STORAGE_KEY = 'mestredeobras_tutorial_version';
+const tutorialSteps = [
+    {
+        tab: 'resumo',
+        target: 'tour-dashboard-target',
+        title: 'Resumo da obra',
+        description: 'Veja os valores recebidos, as despesas, o saldo e os orçamentos. Aqui também aparecem alertas de prazos, devoluções e pagamentos pendentes.'
+    },
+    {
+        tab: 'resumo',
+        target: 'work-panel',
+        title: 'Organize cada obra',
+        description: 'Selecione uma obra para acessar seus próprios dados. No gerenciamento, você pode criar, arquivar e reativar obras sem misturar os históricos.'
+    },
+    {
+        tab: 'orcamento',
+        target: 'tour-budget-target',
+        title: 'Monte e envie orçamentos',
+        description: 'Adicione serviços, quantidades e valores, salve o orçamento e envie a proposta ao cliente pelo WhatsApp.'
+    },
+    {
+        tab: 'historico',
+        target: 'view-historico',
+        title: 'Consulte o histórico',
+        description: 'Encontre os orçamentos salvos para consultar ou continuar trabalhando neles.'
+    },
+    {
+        tab: 'gestao',
+        target: 'tour-finance-target',
+        title: 'Controle financeiro e equipe',
+        description: 'Registre entradas e saídas e acompanhe funcionários, locações e pagamentos vinculados ao caixa. Comprovantes podem ser anexados quando o Supabase estiver configurado.'
+    },
+    {
+        tab: 'evolucao',
+        target: 'tour-evidence-target',
+        title: 'Registre a evolução',
+        description: 'Adicione fotos e vídeos ao diário da obra. Você também pode selecionar registros para montar um relatório de progresso para o cliente, sem dados financeiros.'
+    },
+    {
+        tab: 'gestao',
+        target: 'planning-details',
+        openDetails: 'planning-details',
+        title: 'Acompanhe as etapas',
+        description: 'Crie etapas com prazo, responsável e status. Depois, relacione evidências do diário para documentar o andamento.'
+    },
+    {
+        tab: 'gestao',
+        target: 'purchases-details',
+        openDetails: 'purchases-details',
+        title: 'Planeje materiais',
+        description: 'Cadastre compras previstas e registre o custo real. O caixa só recebe uma saída quando você registra o pagamento, que pode ser parcial.'
+    },
+    {
+        tab: 'relatorios',
+        target: 'tour-reports-target',
+        title: 'Gere relatórios',
+        description: 'Escolha o período para consultar os resultados da obra, imprimir ou salvar em PDF e exportar os dados em CSV.'
+    }
+];
+let currentTutorialStep = -1;
+let currentTutorialTarget = null;
+let tutorialReturnFocus = null;
+
 window.switchTab = (tabName) => {
     document.querySelectorAll('.view-section').forEach(el => el.classList.add('hidden'));
     document.getElementById(`view-${tabName}`).classList.remove('hidden');
@@ -217,6 +281,94 @@ window.switchTab = (tabName) => {
     if(tabName === 'evolucao') renderEvidence();
     if(tabName === 'relatorios') renderReports();
 };
+
+const getTutorialStorageKey = () =>
+    `${TUTORIAL_STORAGE_KEY}:${currentUser ? currentUser.id : 'local'}`;
+
+const closeTutorial = (completed = false) => {
+    if(currentTutorialTarget) currentTutorialTarget.classList.remove('tutorial-highlight');
+    currentTutorialTarget = null;
+    currentTutorialStep = -1;
+    document.getElementById('tutorial-backdrop').classList.add('hidden');
+    document.getElementById('tutorial-dialog').classList.add('hidden');
+    document.removeEventListener('keydown', handleTutorialKeydown);
+    if(completed) localStorage.setItem(getTutorialStorageKey(), TUTORIAL_VERSION);
+    if(tutorialReturnFocus instanceof HTMLElement && tutorialReturnFocus.isConnected) {
+        tutorialReturnFocus.focus();
+    }
+    tutorialReturnFocus = null;
+};
+
+const showTutorialStep = (index) => {
+    const step = tutorialSteps[index];
+    if(!step) return closeTutorial(true);
+    if(step.tab) window.switchTab(step.tab);
+    if(step.openDetails) document.getElementById(step.openDetails).open = true;
+
+    if(currentTutorialTarget) currentTutorialTarget.classList.remove('tutorial-highlight');
+    const target = document.getElementById(step.target);
+    if(!target) {
+        console.error(`Não foi possível localizar o elemento do tutorial: ${step.target}`);
+        return closeTutorial(false);
+    }
+
+    currentTutorialStep = index;
+    currentTutorialTarget = target;
+    target.classList.add('tutorial-highlight');
+    target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+
+    document.getElementById('tutorial-progress').textContent =
+        `Passo ${index + 1} de ${tutorialSteps.length}`;
+    document.getElementById('tutorial-title').textContent = step.title;
+    document.getElementById('tutorial-description').textContent = step.description;
+    document.getElementById('tutorial-previous').disabled = index === 0;
+    document.getElementById('tutorial-next').textContent =
+        index === tutorialSteps.length - 1 ? 'Concluir' : 'Próximo';
+};
+
+const startTutorial = (force = false) => {
+    if(document.getElementById('app-shell').classList.contains('hidden')) return;
+    if(!force && localStorage.getItem(getTutorialStorageKey()) === TUTORIAL_VERSION) return;
+
+    tutorialReturnFocus = document.activeElement;
+    document.getElementById('tutorial-backdrop').classList.remove('hidden');
+    document.getElementById('tutorial-dialog').classList.remove('hidden');
+    document.addEventListener('keydown', handleTutorialKeydown);
+    showTutorialStep(0);
+    document.getElementById('tutorial-next').focus();
+};
+
+const maybeStartTutorial = () => startTutorial(false);
+
+const handleTutorialKeydown = (event) => {
+    if(event.key === 'Escape') {
+        event.preventDefault();
+        closeTutorial(true);
+        return;
+    }
+    if(event.key !== 'Tab') return;
+
+    const buttons = Array.from(document.querySelectorAll('#tutorial-dialog button:not(:disabled)'));
+    const first = buttons[0];
+    const last = buttons[buttons.length - 1];
+    if(event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+    } else if(!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+    }
+};
+
+document.getElementById('btn-open-tutorial').addEventListener('click', () => startTutorial(true));
+document.getElementById('tutorial-skip').addEventListener('click', () => closeTutorial(true));
+document.getElementById('tutorial-previous').addEventListener('click', () => {
+    if(currentTutorialStep > 0) showTutorialStep(currentTutorialStep - 1);
+});
+document.getElementById('tutorial-next').addEventListener('click', () => {
+    if(currentTutorialStep === tutorialSteps.length - 1) closeTutorial(true);
+    else showTutorialStep(currentTutorialStep + 1);
+});
 
 const persistLocalData = () => {
     localStorage.setItem(STORAGE_KEYS.works, JSON.stringify(state.works));
@@ -642,11 +794,13 @@ const handleAuthSession = async (session, eventName) => {
     const resetButton = document.getElementById('btn-reset-app');
 
     if(!session || !session.user) {
+        if(currentTutorialStep >= 0) closeTutorial(false);
         currentUser = null;
         loadingUserId = null;
         clearTimeout(cloudSaveTimer);
         app.classList.add('hidden');
         gate.classList.remove('hidden');
+        document.getElementById('btn-open-tutorial').classList.add('hidden');
         signInButton.disabled = false;
         signInButton.classList.remove('hidden');
         signOutButton.classList.add('hidden');
@@ -697,8 +851,10 @@ const handleAuthSession = async (session, eventName) => {
         loadingUserId = null;
         gate.classList.add('hidden');
         app.classList.remove('hidden');
+        document.getElementById('btn-open-tutorial').classList.remove('hidden');
         setSyncStatus(savedData ? 'Sincronizado' : 'Salvando seus dados na nuvem...');
         if(!savedData) queueCloudSave();
+        maybeStartTutorial();
     } catch(error) {
         if(!currentUser || currentUser.id !== user.id) return;
         console.error('Não foi possível carregar os dados do Supabase:', error);
@@ -722,7 +878,9 @@ const initializeAuthentication = () => {
     if(!hasAnySupabaseConfig) {
         gate.classList.add('hidden');
         app.classList.remove('hidden');
+        document.getElementById('btn-open-tutorial').classList.remove('hidden');
         setSyncStatus('Modo local — configure o Supabase para ativar login e sincronização.');
+        maybeStartTutorial();
         return;
     }
 

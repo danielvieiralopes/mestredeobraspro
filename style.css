@@ -43,6 +43,39 @@ body {
     display: none;
 }
 
+#tutorial-backdrop:not(.hidden) {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    display: block;
+    background: rgba(15, 23, 42, 0.68);
+}
+
+#tutorial-dialog:not(.hidden) {
+    position: fixed;
+    z-index: 80;
+    bottom: 1rem;
+    left: 50%;
+    display: block;
+    width: min(32rem, calc(100vw - 2rem));
+    max-height: calc(100vh - 2rem);
+    overflow-y: auto;
+    transform: translateX(-50%);
+    border-radius: 1rem;
+    background: #fff;
+    padding: 1.25rem;
+    box-shadow: 0 20px 50px rgba(15, 23, 42, 0.28);
+}
+
+.tutorial-highlight {
+    position: relative !important;
+    z-index: 70 !important;
+    scroll-margin-top: 5rem;
+    outline: 3px solid #14b8a6;
+    outline-offset: 3px;
+    box-shadow: 0 0 0 100vmax rgba(15, 23, 42, 0.68);
+}
+
 @media print {
     body {
         padding: 0;
@@ -60,6 +93,8 @@ body {
     #view-historico,
     #view-evolucao,
     #view-gestao,
+    #tutorial-backdrop,
+    #tutorial-dialog,
     #view-relatorios > .card:first-child {
         display: none !important;
     }
